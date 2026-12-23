@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REX=${1:-rex}
-PARTS="show draw fold cursor edit prompt files editor methods agent toggle"
+PARTS="show draw fold cursor edit prompt files editor issues methods agent toggle"
 
 # A Unix socket path has a limit of about 100
 # bytes, so this can't use the long TMPDIR.
@@ -310,7 +310,7 @@ part_files() {
   open_beside '- [ ] A\n'
   eventually "opens beside a terminal" "▸ [ ] A" screen "$B"
   press o
-  eventually "o needs a file" "This task names no file" screen "$B"
+  eventually "o needs a link" "This task names no file or issue" screen "$B"
 
   press a
   type_text "I look at me@view.go @"
@@ -380,6 +380,50 @@ part_editor() {
   eventually "notes have links" "see a view.md" screen "$B"
   click 6 9
   eventually "and they open" "/editor/work/docs/a view.md" opened
+}
+
+part_issues() {
+  # Stands in for the real one, which would open a browser.
+  printf '#!/bin/sh\necho "$*" >> "%s/opened"\n' "$T" > "$T/bin/open"
+  chmod +x "$T/bin/open"
+  touch "$T/opened"
+  # The file is in plan's state directory, which Rex passes on.
+  mkdir -p "$T/state/plan"
+  issue() { printf '{"id":"%s","title":"%s","status":"%s","type":"%s","url":"https://linear.app/a/issue/%s/x"}' "$1" "$2" "$3" "$4" "$1"; }
+  printf '{"version":1,"issues":[%s,%s,%s,%s]}' "$(issue ABC-20 'Search the notes' 'In Progress' started)" \
+    "$(issue ABC-2 'Write the viewer' Todo unstarted)" "$(issue XYZ-7 'Plan the view' Backlog backlog)" \
+    "$(issue ABC-9 'Viewed and shipped' Done completed)" > "$T/state/plan/linear-issues.json"
+  open_beside '- [ ] Ship ABC-20 before UTF-8\n- [ ] After ABC-9\n'
+  call resize '{"columns":60,"rows":20}' >/dev/null
+  eventually "an ID is drawn with its status" "▸ [ ] Ship ABC-20 (In Progress) before UTF-8" screen "$B"
+  eventually "also once it is closed" "After ABC-9 (Done)" screen "$B"
+  eventually "the status has a color" '38;5;3m (In Progress)' screen_vt "$B"
+  eventually "a task with an issue offers o" "o open issue" screen "$B"
+  eventually "agents get the issue" '"id":"ABC-20","status":"In Progress"' current "$B"
+  opened() { echo "<$(cat "$T/opened")>"; }
+  click 20 2 # its status is not a part of the link
+  click 11 2
+  eventually "a click opens it in Linear" "<https://linear.app/a/issue/ABC-20/x>" opened
+  press j o
+  eventually "and so does o" $'ABC-20/x\nhttps://linear.app/a/issue/ABC-9/x>' opened
+  press k shift+a
+  type_text "See @abc-2"
+  eventually "an exact ID comes first" $'─ Issues ─' screen "$B"
+  eventually "with its title and status" $'▸ ABC-2 Write the viewer (Todo)\n  ABC-20 Search the notes (In Progress)\n─ ↑' screen "$B"
+  press backspace backspace backspace backspace backspace
+  type_text "view"
+  eventually "a word lists files, then issues" $'▸ internal/view/view.go\n  internal/view/view_test.go\n  docs/a view.md\n  ABC-2 Write the viewer (Todo)' screen "$B"
+  press down down down down enter
+  file_is "a pick inserts the ID" $'- [ ] Ship ABC-20 before UTF-8\n- [ ] After ABC-9'
+  press enter
+  file_is "and the plan keeps plain text" $'- [ ] Ship ABC-20 before UTF-8\n  - [ ] See XYZ-7\n- [ ] After ABC-9'
+  # Another folder, with no repo in it.
+  B=$(open_block "{\"plan\":\"$PLAN\",\"dir\":\"$T/home\"}")
+  press a
+  type_text "@20"
+  eventually "issues are listed outside a repo" "▸ ABC-20 Search the notes" screen "$B"
+  type_text "x"
+  eventually "which says why there are no files" "no git repo" screen "$B"
 }
 
 part_methods() {

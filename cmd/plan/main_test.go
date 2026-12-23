@@ -197,3 +197,48 @@ func TestJSONLinksTheFilesATaskNames(t *testing.T) {
 		t.Errorf("the text to edit changed: %q", text)
 	}
 }
+
+func TestJSONLinksTheIssuesATaskNames(t *testing.T) {
+	env(t, "")
+	dir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "plan")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, src string) {
+		if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved := filepath.Join(dir, "linear-issues.json")
+	write(saved, `{"version":1,"issues":[`+
+		`{"id":"ABC-20","title":"Search","status":"In Progress","type":"started","url":"https://linear.app/a/issue/ABC-20/s"},`+
+		`{"id":"ABC-2","title":"Blog","status":"Done","type":"completed","url":"https://linear.app/a/issue/ABC-2/b"}]}`)
+	plan := filepath.Join(t.TempDir(), "p.md")
+	write(plan, "- [ ] Write **ABC-20** in UTF-8\n- [ ] After\n  ABC-2 is out\n")
+
+	got := runOK(t, "json", plan)
+	for _, want := range []string{
+		`"text":"Write **ABC-20** in UTF-8"`,
+		`{"text":"ABC-20","bold":true,"issue":{"id":"ABC-20",`,
+		`{"text":" (In Progress)","status":"started"},{"text":" in UTF-8"}`,
+		`{"text":" (Done)","status":"completed"},{"text":" is out"}`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %s in\n%s", want, got)
+		}
+	}
+	// Outside a repo, the open issues are still listed.
+	if got := runOK(t, "files"); !strings.Contains(got, `"files":[],"issues":[{"id":"ABC-20"`) ||
+		strings.Contains(got, "ABC-2\"") || !strings.Contains(got, "no git repo") {
+		t.Errorf("files: %s", got)
+	}
+
+	// A file that can't be read costs the links, not the plan.
+	write(saved, `{"version":9}`)
+	if got := runOK(t, "json", plan); strings.Contains(got, `"issue"`) || !strings.Contains(got, `"total":2`) {
+		t.Errorf("with a bad file: %s", got)
+	}
+	if err := run([]string{"files"}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "version 9") {
+		t.Errorf("files with a bad file: %v", err)
+	}
+}

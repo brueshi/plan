@@ -91,6 +91,7 @@ pane, and it shows more:
   files are listed as you type. The plan keeps the path as plain text, such
   as `internal/view/view.go:120`. The block draws it as a short link,
   `view.go:120`. Click it, or press `o`, to open it in your editor.
+- Tasks can name Linear issues. See [Linear issues](#linear-issues).
 
 To install it:
 
@@ -133,8 +134,40 @@ to share one:
 rex block new com.brueshi.plan.checklist '{"plan":"/path/to/design.md#rollout"}' --split right
 ```
 
+#### Linear issues
+
+`plan` never signs in to Linear. It reads the issues that another program
+saved to `linear-issues.json`, beside its
+[other files](#how-a-plan-is-found). That program can be a script or a Claude
+Code plugin. Without the file, nothing changes.
+
+With it, the `@` list also has your open issues, by ID or by title. The plan
+keeps the ID, such as `ABC-12`. The block draws the ID with its status, and a
+click opens the issue.
+
+```json
+{
+  "version": 1,
+  "issues": [
+    {
+      "id": "ABC-12",
+      "title": "Rotate the signing keys",
+      "status": "In Review",
+      "type": "started",
+      "url": "https://linear.app/acme/issue/ABC-12/rotate-the-signing-keys"
+    }
+  ]
+}
+```
+
+`type` is Linear's name for the kind of status: `triage`, `backlog`,
+`unstarted`, `started`, `completed`, `canceled`, or `duplicate`. The list
+leaves out the last three. Put the issues in the order that the list should
+have, and replace the file in one step.
+
 Known limits:
 
+- The status of an issue is as old as the file.
 - Rex passes a block only the keys for ASCII characters. To put another
   character in a task, such as `é`, paste it.
 - `@` searches the git repo where the block was opened. In a folder that
@@ -191,8 +224,8 @@ These work only in the native block:
 | Key | Action |
 | --- | --- |
 | `tab` | Fold or open the stage |
-| `o`, or a click on the link | Open the task's file in your editor, at its line |
-| `@` in a prompt | List files. Up and down choose, `enter` or `tab` inserts |
+| `o`, or a click on the link | Open the task's file in your editor, or its issue in Linear |
+| `@` in a prompt | List files and issues. Up and down choose, `enter` or `tab` inserts |
 
 ## Format
 

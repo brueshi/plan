@@ -10,6 +10,7 @@ import (
 
 	"github.com/brueshi/plan/internal/active"
 	"github.com/brueshi/plan/internal/files"
+	"github.com/brueshi/plan/internal/issues"
 	"github.com/brueshi/plan/internal/tasklist"
 )
 
@@ -40,8 +41,9 @@ type taskJSON struct {
 	Spans     []span   `json:"spans,omitempty"`
 	NoteLines [][]span `json:"note_lines,omitempty"`
 
-	// File is the first file that the text or the notes name.
-	File *files.Ref `json:"file,omitempty"`
+	// The first file and the first issue that the text or the notes name.
+	File  *files.Ref    `json:"file,omitempty"`
+	Issue *issues.Issue `json:"issue,omitempty"`
 }
 
 // writeJSON prints the plan that args name. It prints null when there
@@ -81,11 +83,10 @@ func newPlanJSON(t active.Target, doc *tasklist.Document) (planJSON, error) {
 		Title:   title(doc, sec, path),
 		Tasks:   []taskJSON{},
 	}
-	bases, err := fileBases(path)
+	links, err := newLinker(path)
 	if err != nil {
 		return planJSON{}, err
 	}
-	links := linker{bases: bases, named: map[string][]string{}}
 	out.Intro = links.lines(doc.Intro(sec))
 	out.Done, out.Total = doc.Progress(sec)
 	for _, it := range doc.Items(sec) {
@@ -97,7 +98,7 @@ func newPlanJSON(t active.Target, doc *tasklist.Document) (planJSON, error) {
 			Spans:     links.spans(tasklist.Inline(it.Text)),
 			NoteLines: links.lines(doc.Notes(it)),
 		}
-		task.File = firstFile(append([][]span{task.Spans}, task.NoteLines...))
+		task.File, task.Issue = firstLinks(append([][]span{task.Spans}, task.NoteLines...))
 		if len(task.Spans) == 1 && task.Spans[0] == (span{Span: tasklist.Span{Text: it.Text}}) {
 			task.Spans = nil
 		}
@@ -138,18 +139,42 @@ func fileBases(planPath string) ([]string, error) {
 	return []string{files.Root(cwd), cwd, files.Root(dir), dir}, nil
 }
 
-// listFiles prints the files that a task can name. The Rex block lists
-// them after an @. Like edit, it is not in the usage text.
+// mentionsJSON is what a task can name.
+type mentionsJSON struct {
+	Files  []string       `json:"files"`
+	Issues []issues.Issue `json:"issues"`
+	// Problem says why one of the two is empty.
+	Problem string `json:"problem,omitempty"`
+}
+
+// listFiles prints the files and the open issues that a task can name. The
+// Rex block lists them after an @. Like edit, it is not in the usage text.
 func listFiles(ctx context.Context, w io.Writer) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	found, err := files.List(ctx, cwd)
-	if err != nil {
-		return err
+	out := mentionsJSON{Files: []string{}, Issues: []issues.Issue{}}
+	set, issuesErr := loadIssues()
+	if issuesErr == nil {
+		for _, i := range set.All {
+			if i.Open() {
+				out.Issues = append(out.Issues, i)
+			}
+		}
 	}
-	return json.NewEncoder(w).Encode(map[string][]string{"files": found})
+	// Outside a repo there are no files, but there can be issues.
+	found, filesErr := files.List(ctx, cwd)
+	if filesErr == nil {
+		out.Files = found
+	}
+	if err := errors.Join(filesErr, issuesErr); err != nil {
+		if len(out.Files) == 0 && len(out.Issues) == 0 {
+			return err
+		}
+		out.Problem = err.Error()
+	}
+	return json.NewEncoder(w).Encode(out)
 }
 
 func stateName(s tasklist.State) string {

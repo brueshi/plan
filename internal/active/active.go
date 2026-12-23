@@ -60,9 +60,9 @@ func (t Target) Check() error {
 	return err
 }
 
-// stateDir follows the XDG base directory spec, which
+// StateDir follows the XDG base directory spec, which
 // command-line tools use on macOS as well as Linux.
-func stateDir() (string, error) {
+func StateDir() (string, error) {
 	if dir := os.Getenv("XDG_STATE_HOME"); dir != "" {
 		return filepath.Join(dir, "plan"), nil
 	}
@@ -79,7 +79,7 @@ func pointerPath(session string) (string, error) {
 	if session == "" {
 		return "", errors.New("not in a Rex session")
 	}
-	dir, err := stateDir()
+	dir, err := StateDir()
 	if err != nil {
 		return "", err
 	}
@@ -180,7 +180,7 @@ func NewScratch(title string, now time.Time) (string, error) {
 	if title == "" || strings.ContainsAny(title, "\r\n") {
 		return "", errors.New("a scratch plan needs a one-line title")
 	}
-	dir, err := stateDir()
+	dir, err := StateDir()
 	if err != nil {
 		return "", err
 	}

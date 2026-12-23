@@ -6,25 +6,56 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/brueshi/plan/internal/active"
 	"github.com/brueshi/plan/internal/files"
+	"github.com/brueshi/plan/internal/issues"
 	"github.com/brueshi/plan/internal/tasklist"
 )
 
-// span is a run of text to draw. One that names a file links to it.
+// span is a run of text to draw. One that names a file or an issue
+// links to it.
 type span struct {
 	tasklist.Span
-	File *files.Ref `json:"file,omitempty"`
+	File  *files.Ref    `json:"file,omitempty"`
+	Issue *issues.Issue `json:"issue,omitempty"`
+
+	// Status is set on the text that is added after an issue's ID to
+	// say how it stands. It is the kind of status, for a color.
+	Status string `json:"status,omitempty"`
 
 	isPath bool // Text is the path itself, not a link's label
 }
 
-// linker finds the files that a plan's text names.
+// linker finds the files and the issues that a plan's text names.
 type linker struct {
-	bases []string
-	named map[string][]string // the paths under each file name
+	bases  []string
+	named  map[string][]string // the paths under each file name
+	issues *issues.Set
 }
 
-// spans splits text where it names a file.
+func newLinker(planPath string) (linker, error) {
+	bases, err := fileBases(planPath)
+	if err != nil {
+		return linker{}, err
+	}
+	set, err := loadIssues()
+	if err != nil {
+		// The plan matters more than its links to issues.
+		// plan files, behind the @ list, reports this.
+		set = &issues.Set{}
+	}
+	return linker{bases: bases, named: map[string][]string{}, issues: set}, nil
+}
+
+func loadIssues() (*issues.Set, error) {
+	dir, err := active.StateDir()
+	if err != nil {
+		return nil, err
+	}
+	return issues.Load(filepath.Join(dir, issues.File))
+}
+
+// spans splits text where it names a file or an issue.
 func (l linker) spans(in []tasklist.Span) []span {
 	out := []span{}
 	for _, sp := range in {
@@ -40,7 +71,7 @@ func (l linker) spans(in []tasklist.Span) []span {
 		cut := func(end int) {
 			if part := sp; end > at {
 				part.Text = sp.Text[at:end]
-				out = append(out, span{Span: part})
+				out = append(out, l.issueSpans(part)...)
 			}
 		}
 		for _, f := range files.Scan(sp.Text, sp.Code, l.bases) {
@@ -54,6 +85,32 @@ func (l linker) spans(in []tasklist.Span) []span {
 		}
 		cut(len(sp.Text))
 	}
+	return out
+}
+
+// issueSpans splits text where it names an issue, and
+// adds the issue's status after its ID.
+func (l linker) issueSpans(sp tasklist.Span) []span {
+	var out []span
+	at := 0
+	add := func(end int, issue *issues.Issue) {
+		if part := sp; end > at {
+			part.Text = sp.Text[at:end]
+			out = append(out, span{Span: part, Issue: issue})
+		}
+		at = end
+	}
+	for _, f := range l.issues.Scan(sp.Text) {
+		add(f.Start, nil)
+		add(f.End, f.Issue)
+		if f.Issue.Status != "" {
+			out = append(out, span{
+				Span:   tasklist.Span{Text: " (" + f.Issue.Status + ")"},
+				Status: f.Issue.Type,
+			})
+		}
+	}
+	add(len(sp.Text), nil)
 	return out
 }
 
@@ -95,13 +152,17 @@ func shortName(path string, all []string) string {
 	return path
 }
 
-func firstFile(lines [][]span) *files.Ref {
+// firstLinks returns the first file and the first issue in lines.
+func firstLinks(lines [][]span) (file *files.Ref, issue *issues.Issue) {
 	for _, line := range lines {
 		for _, sp := range line {
-			if sp.File != nil {
-				return sp.File
+			if file == nil {
+				file = sp.File
+			}
+			if issue == nil {
+				issue = sp.Issue
 			}
 		}
 	}
-	return nil
+	return file, issue
 }

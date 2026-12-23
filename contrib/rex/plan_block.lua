@@ -18,6 +18,7 @@ local MIN_DETAIL_HEIGHT = 9 -- a shorter block shows only tasks
 local LIST_ROWS = 8         -- of the list of files
 local LIST_MAX = 50         -- more than anyone reads
 local LIST_SECONDS = 60     -- until the files are read again
+local FILES_FIRST = 4       -- half of the list, then issues
 local PROMPT_ROWS = 5
 local MARK = { todo = "[ ]", in_progress = "[~]", done = "[x]" }
 
@@ -344,7 +345,7 @@ Plan.methods = {
   current = {
     description = "The plan this block shows: path, progress, and every task"
       .. " with its state (todo, in_progress, done), depth, notes, and the first"
-      .. " file it names. selected is"
+      .. " file and Linear issue it names. selected is"
       .. " the task under the person's cursor. found is false when there is"
       .. " no plan.",
     run = function(self)
@@ -356,6 +357,7 @@ Plan.methods = {
         tasks[i] = {
           text = t.text, state = t.state, depth = t.depth, notes = t.notes,
           file = t.file and { path = t.file.path, line = t.file.line },
+          issue = t.issue and { id = t.issue.id, status = t.issue.status, url = t.issue.url },
         }
       end
       local task = tasks[self.state.sel]
@@ -490,30 +492,49 @@ local function open_file(self, file)
   if err then self.cache.message = red("cannot open the file: " .. first_line(tostring(err))) end
 end
 
--- Runs for a click. draw leaves the place of each file in hits.
+-- Opens the issue's page. Linear's site hands it to the
+-- Linear app if you told it to.
+local function open_issue(self, issue)
+  local err
+  for _, opener in ipairs({ "open", "xdg-open" }) do -- macOS, Linux
+    local r, why = rex.exec({ opener, issue.url }, { timeout = EXEC_TIMEOUT })
+    if r and r.ok then return end
+    err = err or (r and r.stderr or why)
+  end
+  self.cache.message = red("cannot open " .. issue.id .. ": " .. first_line(tostring(err)))
+end
+
+local function open_link(self, link)
+  if link.file then open_file(self, link.file) else open_issue(self, link.issue) end
+end
+
+-- Runs for a click. draw leaves the place of each link in hits.
 local function click(self, ev)
   local c = self.cache
   if ev.kind ~= "press" or ev.button ~= "left" or c.input or c.doomed then return end
   for _, hit in ipairs(c.hits or {}) do
     if ev.y == hit.y and hit.x <= ev.x and ev.x < hit.stop then
       c.message = nil
-      open_file(self, hit.file)
+      open_link(self, hit)
       self:redraw()
       return
     end
   end
 end
 
--- Listing files -----------------------------------------------------------
+-- Listing files and issues --------------------------------------------------
 
--- Reads the files that a task can name. Matching them here, not in
--- plan, keeps the list as fast as typing: a command holds up the keys.
+-- Reads what a task can name. Matching here, not in plan, keeps
+-- the list as fast as typing: a command holds up the keys.
 local function load_files(self)
   local files = self.cache.files
   if files and os.time() - files.at < LIST_SECONDS then return files end
   local found, err = run_plan(self, "files")
   if err then return nil, err end
-  files = { at = os.time(), paths = found.files, lower = {}, name = {} }
+  files = {
+    at = os.time(), paths = found.files, lower = {}, name = {},
+    issues = found.issues or {}, problem = found.problem,
+  }
   for i, path in ipairs(files.paths) do
     local lower = path:lower()
     files.lower[i] = lower
@@ -564,6 +585,61 @@ local function match_files(files, query)
   return out
 end
 
+-- The issues that match, best first, and how many of them match by ID. An ID
+-- matches with or without its hyphen, or by its number. A title matches
+-- at the start of a word first. issues is in order of the last update.
+local function match_issues(issues, query)
+  query = query:lower()
+  local words = query:gsub("[-_]+", " ")
+  local ranks = { {}, {}, {}, {} }
+  for _, issue in ipairs(issues) do
+    local id, title = issue.id:lower(), " " .. issue.title:lower()
+    local joined = id:gsub("-", "")
+    local rank
+    if id == query or joined == query then
+      rank = 1
+    elseif id:sub(1, #query) == query or joined:sub(1, #query) == query
+      or id:sub(-#query - 1) == "-" .. query then
+      rank = 2
+    elseif title:find(" " .. words, 1, true) then
+      rank = 3
+    elseif title:find(words, 1, true) then
+      rank = 4
+    end
+    if rank then table.insert(ranks[rank], issue) end
+  end
+  local out = {}
+  for _, found in ipairs(ranks) do
+    for _, issue in ipairs(found) do
+      if #out < LIST_MAX then out[#out + 1] = issue end
+    end
+  end
+  return out, query ~= "" and #ranks[1] + #ranks[2] or 0
+end
+
+-- What the list shows for name: a path or an issue in each row. Issues that
+-- match by ID come first. The others come after the best few files.
+local function match_all(found, name)
+  -- A line at the end is not part of a file's name.
+  local query, line = name:match("^(.-)(:%d*)$")
+  local paths = match_files(found, query or name)
+  local issues, by_id = match_issues(found.issues, name)
+  local rows = {}
+  local function add_issues(from, to)
+    for i = from, to do rows[#rows + 1] = { issue = issues[i] } end
+  end
+  local function add_paths(from, to)
+    for i = from, to do
+      rows[#rows + 1] = { path = paths[i], line = line ~= ":" and line or "" }
+    end
+  end
+  add_issues(1, by_id)
+  add_paths(1, math.min(#paths, FILES_FIRST))
+  add_issues(by_id + 1, #issues)
+  add_paths(FILES_FIRST + 1, #paths)
+  return rows
+end
+
 -- The prompt --------------------------------------------------------------
 
 -- Rex's own prompt gives its text only when it is done, so nothing could
@@ -601,19 +677,16 @@ local function update_list(self)
   input.list, input.note = nil, nil
   if not at then input.dismissed = nil end
   if not at or at == input.dismissed then return end
-  local files, err = load_files(self)
+  local found, err = load_files(self)
   if err then
     input.note = first_line(err)
     return
   end
-  -- A line at the end is not part of the name.
-  local query, line = name:match("^(.-)(:%d*)$")
-  local found = match_files(files, query or name)
-  if #found > 0 then
-    input.list = {
-      at = at, stop = stop, files = found, sel = 1, top = 1,
-      line = line ~= ":" and line or "",
-    }
+  local rows = match_all(found, name)
+  if #rows > 0 then
+    input.list = { at = at, stop = stop, rows = rows, sel = 1, top = 1 }
+  elseif found.problem then
+    input.note = first_line(found.problem)
   end
 end
 
@@ -639,12 +712,13 @@ local function insert_text(self, text)
   update_list(self)
 end
 
-local function pick_file(input)
+local function pick_row(input)
   local list = input.list
-  local path = list.files[list.sel] .. list.line
+  local row = list.rows[list.sel]
+  local text = row.issue and row.issue.id or row.path .. row.line
   -- plan finds a path with spaces only between backticks.
-  if path:find("%s") then path = "`" .. path .. "`" end
-  replace_chars(input, list.at, list.stop, path)
+  if text:find("%s") then text = "`" .. text .. "`" end
+  replace_chars(input, list.at, list.stop, text)
   input.list = nil
 end
 
@@ -711,9 +785,9 @@ local function prompt_key(self, name, char)
     replace_chars(input, math.min(to, input.pos) + 1, math.max(to, input.pos), "")
     update_list(self)
   elseif list and LIST_STEP[name] then
-    list.sel = math.max(1, math.min(list.sel + LIST_STEP[name], #list.files))
+    list.sel = math.max(1, math.min(list.sel + LIST_STEP[name], #list.rows))
   elseif list and (name == "enter" or name == "tab") then
-    pick_file(input)
+    pick_row(input)
   elseif name == "enter" then
     submit(self)
   elseif list and name == "esc" then
@@ -862,10 +936,10 @@ on_task("d", function(self, ref, before)
 end)
 on_key("o", function(self)
   local task = self.state.plan and self.state.plan.tasks[self.state.sel]
-  if task and task.file then
-    open_file(self, task.file)
+  if task and (task.file or task.issue) then
+    open_link(self, task)
   elseif task then
-    self.cache.message = dim("This task names no file. Press e, then type @ to add one.")
+    self.cache.message = dim("This task names no file or issue. Press e, then type @ to add one.")
   end
 end)
 on_task("s", function(self, ref)
@@ -878,19 +952,31 @@ on_key("w", function(self)
   tell_agent(self, WRITE_PLAN, "Asked claude to write its plan. It appears here once written.")
 end)
 on_key("q", function(self) self:close() end)
+-- How an issue stands, by Linear's word for the kind of status.
+local STATUS = {
+  started = { fg = "yellow" },
+  completed = { fg = "green" },
+  canceled = { dim = true, strikethrough = true },
+  duplicate = { dim = true, strikethrough = true },
+}
+
 -- Styles are made once, by what they combine.
 local span_styles = {}
 local function span_style(state, selected, span)
   local key = table.concat({
     state, selected and "s" or "", span.bold and "b" or "", span.code and "c" or "",
-    span.file and "f" or "", span.link or "",
+    (span.file or span.issue) and "f" or "", span.status or "", span.link or "",
   }, "|")
   if not span_styles[key] then
     local s = {}
     for k, v in pairs(TEXT[state]) do s[k] = v end
     if selected or span.bold then s.bold = true end
-    if span.code or span.file then s.fg = "cyan" end
-    if span.file then s.underline = true end
+    if span.code or span.file or span.issue then s.fg = "cyan" end
+    if span.file or span.issue then s.underline = true end
+    if span.status then
+      s = {}
+      for k, v in pairs(STATUS[span.status] or { dim = true }) do s[k] = v end
+    end
     if span.link then s.underline, s.link = true, span.link end
     span_styles[key] = style(s)
   end
@@ -919,14 +1005,14 @@ local function wrap_spans(spans, width)
   return lines
 end
 
--- Prints a line of spans. hits gets the place of each file, for a click,
+-- Prints a line of spans. hits gets the place of each link, for a click,
 -- where above is the number of rows over this frame.
 local function print_spans(frame, x, y, line, state, selected, hits, above)
   for _, part in ipairs(line) do
     local text, span = part[1], part[2]
     local stop = frame:print(x, y, span_style(state, selected, span)(text))
-    if span.file then
-      hits[#hits + 1] = { x = x, stop = stop, y = above + y, file = span.file }
+    if span.file or span.issue then
+      hits[#hits + 1] = { x = x, stop = stop, y = above + y, file = span.file, issue = span.issue }
     end
     x = stop
   end
@@ -998,15 +1084,27 @@ local function draw_rule(frame, label, paint)
 end
 
 local function draw_list(frame, list)
-  draw_rule(frame, "Files")
+  local has = {}
+  for _, row in ipairs(list.rows) do has[row.issue and "issue" or "path"] = true end
+  draw_rule(frame, not has.issue and "Files" or has.path and "Files and issues" or "Issues")
   local _, rows = frame:cut_top(1)
   if list.sel >= list.top + rows.height then list.top = list.sel - rows.height + 1 end
   list.top = math.min(list.top, list.sel)
-  for y = 1, math.min(rows.height, #list.files - list.top + 1) do
+  local room = math.max(frame.width - 2, 1)
+  for y = 1, math.min(rows.height, #list.rows - list.top + 1) do
     local i = list.top + y - 1
-    local path = rex.text.truncate_left(list.files[i], math.max(frame.width - 2, 1))
-    if i == list.sel then rows:print(1, y, cursor("▸")) end
-    rows:print(3, y, i == list.sel and bold(path) or path)
+    local row, selected = list.rows[i], i == list.sel
+    local text, after
+    if row.issue then
+      after = " (" .. row.issue.status .. ")"
+      text = rex.text.truncate(row.issue.id .. " " .. row.issue.title,
+        math.max(room - rex.text.width(after), 1))
+    else
+      text = rex.text.truncate_left(row.path, room)
+    end
+    if selected then rows:print(1, y, cursor("▸")) end
+    local x = rows:print(3, y, selected and bold(text) or text)
+    if after then rows:print(x, y, span_style("note", false, { status = row.issue.type })(after)) end
   end
 end
 
@@ -1033,7 +1131,7 @@ local function draw_prompt(frame, input)
   elseif input.list then
     draw_rule(rule, "↑/↓ choose · enter insert · esc close the list")
   else
-    draw_rule(rule, "enter save · esc cancel · @ for a file")
+    draw_rule(rule, "enter save · esc cancel · @ for a file or an issue")
   end
   local rows, at = prompt_rows(input, frame.width)
   local top = math.max(at - body.height + 1, 1)
@@ -1111,7 +1209,9 @@ local function draw_footer(self, frame)
       { key = "q", label = "quit" },
     }
     local task = self.state.plan.tasks[self.state.sel]
-    if task and task.file then table.insert(hints, 1, { key = "o", label = "open file" }) end
+    if task and (task.file or task.issue) then
+      table.insert(hints, 1, { key = "o", label = task.file and "open file" or "open issue" })
+    end
     line:hints(hints)
   end
 end
@@ -1137,7 +1237,7 @@ function Plan:draw(screen)
   local head, list = body:cut_top(2)
   draw_header(plan, head)
   if input and input.list then
-    local rows = math.min(#input.list.files, LIST_ROWS, math.floor(list.height / 2) - 1)
+    local rows = math.min(#input.list.rows, LIST_ROWS, math.floor(list.height / 2) - 1)
     if rows > 0 then
       local files
       list, files = list:cut_bottom(rows + 1)
