@@ -23,6 +23,7 @@ const usage = `usage:
   plan use FILE[#HEADING]       make it this Rex session's active plan
   plan new TITLE                start a scratch plan and make it active
   plan which                    print the plan that plan would show
+  plan json [FILE[#HEADING]]    print that plan and its tasks as JSON
 
 With no FILE, plan follows this session's active plan, or PLAN.md at
 the root of the current repo, and waits for one when there is none.
@@ -43,7 +44,7 @@ func run(args []string, stdout io.Writer) error {
 	cmd := "view"
 	if len(args) > 0 {
 		switch args[0] {
-		case "view", "use", "new", "which":
+		case "view", "use", "new", "which", "json":
 			cmd, args = args[0], args[1:]
 		case "-h", "--help", "help":
 			fmt.Fprintln(stdout, usage)
@@ -92,6 +93,9 @@ func run(args []string, stdout io.Writer) error {
 		}
 		fmt.Fprintln(stdout, t)
 		return nil
+
+	case "json":
+		return writeJSON(stdout, session, args)
 	}
 
 	var m view.Model
@@ -130,10 +134,10 @@ func resolve(session string, args []string) (active.Target, error) {
 	}
 	t, err := active.Resolve(session, dir)
 	if errors.Is(err, active.ErrNoPlan) {
-		return t, errors.New(`no plan for this session or repo. Start one with:
+		return t, fmt.Errorf(`%w for this session or repo. Start one with:
   plan new "Title"          a scratch plan
   plan use FILE[#HEADING]   a plan in an existing file
-  or create PLAN.md at the repo root`)
+  or create PLAN.md at the repo root`, active.ErrNoPlan)
 	}
 	return t, err
 }

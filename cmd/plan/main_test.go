@@ -75,3 +75,35 @@ func TestHelp(t *testing.T) {
 		t.Fatalf("help = %q", out)
 	}
 }
+
+func TestJSON(t *testing.T) {
+	env(t, "session:test")
+	if got := runOK(t, "json"); got != "null" {
+		t.Fatalf("with no plan: %s, want null", got)
+	}
+
+	plan := filepath.Join(t.TempDir(), "design.md")
+	src := "- [ ] Outside\n## Rollout\n- [x] A\n  - [~] B\n- [ ] C\n"
+	if err := os.WriteFile(plan, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runOK(t, "use", plan+"#rollout")
+	want := `{"path":"` + plan + `","section":"Rollout","title":"design.md › Rollout","done":1,"total":3,` +
+		`"tasks":[{"text":"A","state":"done","depth":0},` +
+		`{"text":"B","state":"in_progress","depth":1},` +
+		`{"text":"C","state":"todo","depth":0}]}`
+	if got := runOK(t, "json"); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+
+	// An empty plan has a list, not null, so readers can loop over it.
+	if err := os.WriteFile(plan, []byte("## Rollout\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := runOK(t, "json"); !strings.Contains(got, `"tasks":[]`) {
+		t.Fatalf("empty plan: %s", got)
+	}
+	if err := run([]string{"json", plan + "#missing"}, &bytes.Buffer{}); err == nil {
+		t.Fatal("json accepted a heading that isn't there")
+	}
+}
