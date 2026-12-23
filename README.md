@@ -78,8 +78,8 @@ agent:
 ### Native block (experimental)
 
 Rex Server 1.1, now on the preview channel, can run `plan` as a block of
-its own instead of a program in a terminal. The block is read only for now.
-Use the pane to edit.
+its own instead of a program in a terminal. It has the same keys as the
+pane.
 
 1. Copy [`contrib/rex/plan_block.lua`](contrib/rex/plan_block.lua) next to
    `plan.lua`.
@@ -89,12 +89,17 @@ Use the pane to edit.
    require("plan").setup{ key = "cmd+shift+l", block = true }
    ```
 
-An agent can read the plan from the block, with each task's state and the
-task under your cursor:
+An agent can call the block's methods. They return JSON, and they never
+move your cursor:
 
 ```sh
-rex block call -b BLOCK current
+rex block call -b BLOCK current      # every task, and the one you selected
+rex block call -b BLOCK set_state '{"task":"Staging","state":"done"}'
+rex block call -b BLOCK add '{"text":"Smoke test","under":"Staging"}'
 ```
+
+`task` and `under` take a task's text, or a part of it that matches no
+other task.
 
 Each block can show its own plan, so two agents in one session don't have
 to share one:
@@ -103,9 +108,18 @@ to share one:
 rex block new com.brueshi.plan.checklist '{"plan":"/path/to/design.md#rollout"}' --split right
 ```
 
-Rex 1.0 ignores `block = true` and opens the pane. Rex has not documented
-its block API yet, so an update can break the block. To check it against
-your version, run `scripts/smoke-block.sh`.
+Known limits:
+
+- While you type in the block's prompt, Rex holds calls to that block's
+  methods until you press Enter or Escape.
+- An open block keeps the methods it started with. After you update
+  `plan_block.lua`, close the block and open it again.
+- The block shows its progress in its title. It does not report a tab status,
+  as the pane does.
+- Rex has not documented its block API, so an update can break the block. To
+  check it against your version, run `scripts/smoke-block.sh`.
+
+Rex 1.0 ignores `block = true` and opens the pane.
 
 ## How a plan is found
 

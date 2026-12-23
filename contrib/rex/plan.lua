@@ -12,7 +12,7 @@
 --   bin    path to the plan binary. Found on its own when left out.
 --   ratio  share of the tab the existing panes keep. Default 0.65.
 --   block  true to use the native block in plan_block.lua, which must
---          sit next to this file. Read only, and needs Rex Server 1.1.
+--          sit next to this file. Needs Rex Server 1.1.
 --          An older server ignores it and gets the pane.
 
 local M = {}

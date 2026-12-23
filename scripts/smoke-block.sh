@@ -62,6 +62,12 @@ open_block() {
 screen() { rexc capture -s "$S" -b "$1"; }
 current() { rexc block call -s "$S" -b "$1" current; }
 press() { rexc send-key -s "$S" -b "$B" "$@"; }
+# type_text goes to an open prompt, or presses its characters as keys.
+type_text() { rexc send -s "$S" -b "$B" -- "$1"; }
+call() { rexc block call -s "$S" -b "$B" "$@"; }
+# file_is WHAT LINES: the plan comes to be exactly LINES.
+file_is() { eventually "$1" "<$2>" show_file; }
+show_file() { echo "<$(cat "$PLAN")>"; }
 
 B=$(open_block "{\"dir\":\"$T/work\"}")
 eventually "draws the repo's plan" "▸ [x] First" screen "$B"
@@ -88,6 +94,84 @@ rm "$T/work/active.md" "$T/work/PLAN.md"
 eventually "says when there is no plan" "No plan for this session" screen "$B"
 eventually "current says so too" '"found":false' current "$B"
 eventually "shows an error" "no such file" screen "$P"
+
+# Edits, each from the last one's result.
+mkdir "$T/edit"
+PLAN=$T/edit/plan.md
+printf -- '- [ ] A\n- [ ] B\n' > "$PLAN"
+B=$(open_block "{\"plan\":\"$PLAN\"}")
+eventually "opens a plan to edit" "▸ [ ] A" screen "$B"
+press space
+file_is "space checks off" $'- [x] A\n- [ ] B'
+press x
+file_is "and unchecks" $'- [ ] A\n- [ ] B'
+type_text "~"
+file_is "~ marks in progress" $'- [~] A\n- [ ] B'
+press shift+j
+file_is "J moves the task down" $'- [ ] B\n- [~] A'
+eventually "the cursor goes with it" "▸ [~] A" screen "$B"
+press shift+k
+file_is "K moves it up" $'- [~] A\n- [ ] B'
+press shift+a
+eventually "A asks for a subtask" "subtask ›" screen "$B"
+type_text "- odd \"text\" 猫"
+press enter
+file_is "A adds a subtask" $'- [~] A\n  - [ ] - odd "text" 猫\n- [ ] B'
+eventually "the cursor goes to it" "▸   [ ] - odd" screen "$B"
+press e
+eventually "e starts from the text" 'edit ›  - odd "text"' screen "$B"
+type_text "!"
+press enter
+file_is "e changes the text" $'- [~] A\n  - [ ] - odd "text" 猫!\n- [ ] B'
+press a
+eventually "a asks for a task" "add ›" screen "$B"
+press esc
+press g d d
+eventually "dd asks when there are subtasks" "and its subtasks? y/n" screen "$B"
+press n
+eventually "n keeps them" "space done" screen "$B"
+press d j d
+file_is "d, another key, d deletes nothing" $'- [~] A\n  - [ ] - odd "text" 猫!\n- [ ] B'
+press g d d y
+file_is "y deletes them" '- [ ] B'
+
+eventually "add works for an agent" '"task":"C"' call add '{"text":"C"}'
+eventually "and under a task" '"task":"D"' call add '{"text":"D","under":"c"}'
+eventually "set_state works too" '"state":"in_progress"' call set_state '{"task":"d","state":"in_progress"}'
+file_is "the agent's edits are in the file" $'- [ ] B\n- [ ] C\n  - [~] D'
+eventually "they leave the cursor alone" '"selected":"B"' current "$B"
+eventually "a bad state is refused" "use todo, in_progress, or done" call set_state '{"task":"d","state":"x"}'
+
+# A pane that says it is Claude Code, and prints what is typed.
+agent() {
+  printf '#!/bin/sh\nprintf "\\033]7501;state=%s:app=claude-code\\033\\\\"\nexec cat\n' "$1" > "$T/agent-$1"
+  chmod +x "$T/agent-$1"
+  rexc run -s "$S" --json -- "$T/agent-$1" | jq -r '.block_ids[0]'
+}
+press s
+eventually "s says when there is no agent" "no claude pane" screen "$B"
+A=$(agent blocked)
+eventually "the agent reports in" '"state":"blocked"' rexc block call -s "$S" -b "$A" program_status
+press s
+eventually "s refuses a waiting agent" "waiting for an answer" screen "$B"
+rexc block close -s "$S" "$A" >/dev/null
+A=$(agent idle)
+eventually "the agent reports in" '"state":"idle"' rexc block call -s "$S" -b "$A" program_status
+press s
+eventually "s sends the task" "Sent to claude: B" screen "$B"
+eventually "the agent gets it" "plan.md: B" rexc capture -s "$S" -b "$A" --unwrap
+
+E=$B
+B=$(open_block "{\"dir\":\"$T/home\"}")
+eventually "a block with no plan offers w" "ask claude for its plan" screen "$B"
+press w
+eventually "w asks the agent" "Asked claude to write its plan" screen "$B"
+eventually "the agent gets that too" "Write the plan we agreed on" rexc capture -s "$S" -b "$A" --unwrap
+B=$E
+
+press q
+gone() { rexc block ls -s "$S" --json | jq --arg b "$B" '[.blocks[] | select(.block_id == $b)] | length'; }
+eventually "q closes the block" 0 gone
 
 TERM_ID=$(rexc block ls -s "$S" --json | jq -r '.blocks[].block_id' | head -1)
 rexc do plan_pane -s "$S" -b "$TERM_ID" >/dev/null
