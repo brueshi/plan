@@ -65,7 +65,7 @@ agent:
    `CLAUDE.md` or `AGENTS.md`:
 
    ```md
-   - In a Rex session (`REX_SESSION` is set), write the agreed plan to a
+   - In a Rex pane (`REX_BLOCK` is set), write the agreed plan to a
      checklist I can watch: run `plan new "<short title>"`, put one
      `- [ ]` task per stage in the file it prints with steps as indented
      subtasks, mark the current stage `[~]`, and check off each stage as

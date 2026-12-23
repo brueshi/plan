@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/brueshi/plan/internal/active"
+	"github.com/brueshi/plan/internal/rexctl"
 	"github.com/brueshi/plan/internal/view"
 )
 
@@ -26,6 +28,9 @@ With no FILE, plan follows this session's active plan, or PLAN.md at
 the root of the current repo, and waits for one when there is none.
 #HEADING narrows a file to the tasks under one heading, matched by its
 text or by its GitHub anchor.`
+
+// rexTimeout bounds the lookup of the current session.
+const rexTimeout = 5 * time.Second
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -45,7 +50,12 @@ func run(args []string, stdout io.Writer) error {
 			return nil
 		}
 	}
-	session := os.Getenv("REX_SESSION")
+	ctx, cancel := context.WithTimeout(context.Background(), rexTimeout)
+	defer cancel()
+	session, err := rexctl.Session(ctx, rexctl.CLI)
+	if err != nil {
+		return err
+	}
 
 	switch cmd {
 	case "use":
@@ -102,7 +112,7 @@ func run(args []string, stdout io.Writer) error {
 	default:
 		return errors.New("too many arguments\n" + usage)
 	}
-	_, err := tea.NewProgram(m).Run()
+	_, err = tea.NewProgram(m).Run()
 	return err
 }
 

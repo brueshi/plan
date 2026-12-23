@@ -8,6 +8,7 @@
 package view
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -106,8 +107,10 @@ func newModel() Model {
 	input.SetStyles(styles)
 
 	return Model{
-		input:      input,
-		rexSession: os.Getenv("REX_SESSION"),
+		input: input,
+		// Rex takes a pane's ID to mean the session
+		// that holds it, so no lookup is needed here.
+		rexSession: cmp.Or(os.Getenv("REX_SESSION"), os.Getenv("REX_BLOCK")),
 		rexBlock:   os.Getenv("REX_BLOCK"),
 		runRex:     rexctl.CLI,
 	}

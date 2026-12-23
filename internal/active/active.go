@@ -77,7 +77,7 @@ var unsafeChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 func pointerPath(session string) (string, error) {
 	if session == "" {
-		return "", errors.New("not in a Rex session: REX_SESSION is not set")
+		return "", errors.New("not in a Rex session")
 	}
 	dir, err := stateDir()
 	if err != nil {

@@ -90,7 +90,7 @@ func TestUseRejectsBadTargets(t *testing.T) {
 	if err := Use(session, Target{Path: plan + ".missing"}); err == nil {
 		t.Error("missing file accepted")
 	}
-	if err := Use("", Target{Path: plan}); err == nil || !strings.Contains(err.Error(), "REX_SESSION") {
+	if err := Use("", Target{Path: plan}); err == nil || !strings.Contains(err.Error(), "not in a Rex session") {
 		t.Errorf("no session: err = %v", err)
 	}
 }

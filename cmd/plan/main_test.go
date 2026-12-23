@@ -14,6 +14,7 @@ func env(t *testing.T, session string) {
 	t.Helper()
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("REX_SESSION", session)
+	t.Setenv("REX_BLOCK", "") // never ask the real Rex
 	t.Chdir(t.TempDir())
 }
 
