@@ -303,24 +303,7 @@ func (m Model) focusRef() *tasklist.Ref {
 func (m Model) edit(op func(*tasklist.Document, tasklist.Section) (*tasklist.Item, error)) tea.Cmd {
 	path, section := m.path, m.section
 	return func() tea.Msg {
-		var focus *tasklist.Ref
-		doc, err := tasklist.Update(path, func(d *tasklist.Document) error {
-			sec, err := d.Section(section)
-			if err != nil {
-				return err
-			}
-			it, err := op(d, sec)
-			if err != nil || it == nil {
-				return err
-			}
-			// The edit moved lines, so the old section is stale.
-			if sec, err = d.Section(section); err != nil {
-				return err
-			}
-			ref := d.RefOf(sec, *it)
-			focus = &ref
-			return nil
-		})
+		doc, focus, err := tasklist.Edit(path, section, op)
 		// No file info: another writer may land between our write and
 		// a stat, so the next poll reloads to be sure.
 		return loadedMsg{doc: doc, focus: focus, err: err}

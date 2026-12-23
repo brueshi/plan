@@ -141,3 +141,28 @@ func TestConcurrentUpdatesKeepEveryChange(t *testing.T) {
 		t.Fatalf("progress %d/%d: a concurrent update was lost", done, total)
 	}
 }
+
+func TestEditReturnsARefThatFindsTheItemAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plan.md")
+	src := "- [ ] Same\n## Work\n- [ ] Same\n- [ ] Same\n"
+	if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	doc, ref, err := Edit(path, "work", func(d *Document, sec Section) (*Item, error) {
+		added, err := d.Insert(d.Items(sec)[0], "Same", false)
+		return &added, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ref == nil || ref.Text != "Same" || ref.Occurrence != 1 {
+		t.Fatalf("ref = %+v, want the second Same in the section", ref)
+	}
+	sec, err := doc.Section("work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it, err := doc.Locate(sec, *ref); err != nil || it.Line != 3 {
+		t.Fatalf("Locate = line %d, %v; want line 3", it.Line, err)
+	}
+}

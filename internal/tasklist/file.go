@@ -54,6 +54,31 @@ func Update(path string, fn func(*Document) error) (*Document, error) {
 	return doc, nil
 }
 
+// Edit applies op to one section of a fresh read of the file, under
+// the same lock as Update. It returns a Ref to the item that op returns,
+// which finds that item again after the edit has moved lines.
+func Edit(path, section string, op func(*Document, Section) (*Item, error)) (*Document, *Ref, error) {
+	var focus *Ref
+	doc, err := Update(path, func(d *Document) error {
+		sec, err := d.Section(section)
+		if err != nil {
+			return err
+		}
+		it, err := op(d, sec)
+		if err != nil || it == nil {
+			return err
+		}
+		// The edit moved lines, so the old section is stale.
+		if sec, err = d.Section(section); err != nil {
+			return err
+		}
+		ref := d.RefOf(sec, *it)
+		focus = &ref
+		return nil
+	})
+	return doc, focus, err
+}
+
 // writeAtomic writes beside the target and renames over it, so readers
 // see the old file or the new one, never a partial write.
 func writeAtomic(path string, data []byte, perm os.FileMode) error {
