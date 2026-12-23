@@ -115,6 +115,8 @@ var (
 	listItemRe = regexp.MustCompile(`^([ \t]*)(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]|$)`)
 	headingRe  = regexp.MustCompile(`^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$`)
 	fenceRe    = regexp.MustCompile("^([ \t]*)(`{3,}|~{3,})")
+	// Headings, list items, fences, rules, comments, and tables.
+	notProseRe = regexp.MustCompile("^[ \t]*(?:#{1,6}[ \t]|(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]|$)|```|~~~|---|___|\\*\\*\\*$|<!--|\\|)")
 )
 
 // Parse reads markdown. It never fails: text that isn't a task list is
@@ -345,6 +347,50 @@ func (d *Document) Section(name string) (Section, error) {
 		}
 	}
 	return sec, nil
+}
+
+// Title is the top-level heading over a section, or the first one for
+// the whole document. It is empty when there is none.
+func (d *Document) Title(sec Section) string {
+	title := ""
+	for _, h := range d.headings {
+		if h.level != 1 {
+			continue
+		}
+		if sec.Level == 0 {
+			return h.text
+		}
+		if h.line < sec.Start {
+			title = h.text
+		}
+	}
+	return title
+}
+
+// Intro is the paragraph that opens a section, before any task. For
+// the whole document it is the one under the first top-level heading.
+func (d *Document) Intro(sec Section) string {
+	start := sec.Start
+	if sec.Level == 0 {
+		for _, h := range d.headings {
+			if h.level == 1 {
+				start = h.line + 1
+				break
+			}
+		}
+	}
+	var para []string
+	for _, l := range d.lines[start:sec.End] {
+		t := strings.TrimSpace(l.text)
+		if t == "" && len(para) == 0 {
+			continue
+		}
+		if t == "" || notProseRe.MatchString(l.text) {
+			break
+		}
+		para = append(para, l.text)
+	}
+	return strings.Join(para, "\n")
 }
 
 // Items returns the tasks in a section, in document order.

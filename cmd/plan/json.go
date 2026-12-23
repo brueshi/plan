@@ -16,6 +16,7 @@ type planJSON struct {
 	Path    string     `json:"path"`
 	Section string     `json:"section,omitempty"`
 	Title   string     `json:"title"`
+	Intro   [][]span   `json:"intro,omitempty"` // lines of the opening paragraph
 	Done    int        `json:"done"`
 	Total   int        `json:"total"`
 	Tasks   []taskJSON `json:"tasks"`
@@ -30,7 +31,14 @@ type taskJSON struct {
 	State string `json:"state"`
 	Depth int    `json:"depth"`
 	Notes string `json:"notes,omitempty"`
+
+	// The same text and notes, parsed for drawing. Spans is left
+	// out when the text has no styles.
+	Spans     []span   `json:"spans,omitempty"`
+	NoteLines [][]span `json:"note_lines,omitempty"`
 }
+
+type span = tasklist.Span
 
 // writeJSON prints the plan that args name. It prints null when there
 // is no plan: a program that polls needs to tell that from a failure.
@@ -66,22 +74,40 @@ func newPlanJSON(t active.Target, doc *tasklist.Document) (planJSON, error) {
 	out := planJSON{
 		Path:    path,
 		Section: sec.Heading,
-		Title:   filepath.Base(path),
+		Title:   title(doc, sec, path),
+		Intro:   tasklist.Lines(doc.Intro(sec)),
 		Tasks:   []taskJSON{},
-	}
-	if sec.Heading != "" {
-		out.Title += " › " + sec.Heading
 	}
 	out.Done, out.Total = doc.Progress(sec)
 	for _, it := range doc.Items(sec) {
-		out.Tasks = append(out.Tasks, taskJSON{
-			Text:  it.Text,
-			State: stateName(it.State),
-			Depth: it.Depth,
-			Notes: doc.Notes(it),
-		})
+		task := taskJSON{
+			Text:      it.Text,
+			State:     stateName(it.State),
+			Depth:     it.Depth,
+			Notes:     doc.Notes(it),
+			Spans:     tasklist.Inline(it.Text),
+			NoteLines: tasklist.Lines(doc.Notes(it)),
+		}
+		if len(task.Spans) == 1 && task.Spans[0] == (span{Text: it.Text}) {
+			task.Spans = nil
+		}
+		out.Tasks = append(out.Tasks, task)
 	}
 	return out, nil
+}
+
+// title names a plan by its top-level heading, or
+// by its file when it has none, and by its section.
+func title(doc *tasklist.Document, sec tasklist.Section, path string) string {
+	heading := doc.Title(sec)
+	name := tasklist.Plain(tasklist.Inline(heading))
+	if name == "" {
+		name = filepath.Base(path)
+	}
+	if sec.Heading != "" && sec.Heading != heading {
+		name += " › " + tasklist.Plain(tasklist.Inline(sec.Heading))
+	}
+	return name
 }
 
 func stateName(s tasklist.State) string {
