@@ -69,24 +69,128 @@ local function clamp_cursor(self)
   self.state.sel = math.max(1, math.min(self.state.sel or 1, n))
 end
 
+-- Names each task by the tasks it is under, its text, and which
+-- duplicate it is, so that "Run tests" in two stages stay apart.
+local function task_keys(plan)
+  local keys, under, seen = {}, { [-1] = "" }, {}
+  for i, task in ipairs(plan.tasks) do
+    local key = (under[task.depth - 1] or "") .. "\n" .. task.text
+    seen[key] = (seen[key] or 0) + 1
+    keys[i] = key .. "\n" .. seen[key]
+    under[task.depth] = keys[i]
+  end
+  return keys
+end
+
 -- The cursor follows its task when lines move around it.
+-- Returns whether the task is still there.
 local function keep_cursor(self, old, new)
-  local at = old and old.tasks[self.state.sel or 1]
-  if not (at and new) then return end
-  local here = new.tasks[self.state.sel]
-  if here and here.text == at.text then return end
-  for i, task in ipairs(new.tasks) do
-    if task.text == at.text then
+  local sel = self.state.sel or 1
+  local at = old and old.tasks[sel]
+  if not (at and new) then return false end
+  local want = task_keys(old)[sel]
+  for i, key in ipairs(task_keys(new)) do
+    if key == want then
       self.state.sel = i
-      return
+      return true
     end
+  end
+  -- It went under another task, or that task was
+  -- renamed. Take the nearest one with its text.
+  local best
+  for i, task in ipairs(new.tasks) do
+    if task.text == at.text and (not best or math.abs(i - sel) < math.abs(best - sel)) then
+      best = i
+    end
+  end
+  self.state.sel = best or sel
+  return best ~= nil
+end
+
+-- Stages ------------------------------------------------------------------
+
+-- A stage is a top-level task with subtasks. Returns the stages in
+-- order, and the stage that each task is in.
+local function stages(plan)
+  local list, of, seen, s = {}, {}, {}, nil
+  for i, task in ipairs(plan.tasks) do
+    if task.depth == 0 then
+      local nth = (seen[task.text] or 0) + 1
+      seen[task.text] = nth
+      s = {
+        key = nth .. ":" .. task.text, first = i, last = i,
+        done = 0, total = 0, finished = task.state == "done",
+      }
+    elseif s then
+      if s.total == 0 then
+        list[#list + 1] = s
+        of[s.first] = s
+      end
+      of[i], s.last, s.total = s, i, s.total + 1
+      if task.state == "done" then s.done = s.done + 1 else s.finished = false end
+    end
+  end
+  return list, of
+end
+
+local function is_folded(self, stage)
+  local f = self.state.folds and self.state.folds[stage.key]
+  return f ~= nil and f.fold
+end
+
+-- The stage that hides task i, if one does.
+local function hidden_by(self, of, i)
+  local s = of[i]
+  return s and i ~= s.first and is_folded(self, s) and s or nil
+end
+
+-- A stage folds once it is finished, but never around the cursor: it
+-- waits for the cursor to leave. A stage that gets new work opens.
+local function update_folds(self)
+  local plan, sel, old = self.state.plan, self.state.sel, self.state.folds
+  if not plan then return end
+  local folds = {}
+  for _, s in ipairs(stages(plan)) do
+    local f = old and old[s.key] or { finished = false, fold = false }
+    if f.finished ~= s.finished then
+      f = { finished = s.finished, fold = false, wait = s.finished }
+    end
+    -- In a plan that just opened, the cursor has not been anywhere yet.
+    local from = old and s.first or s.first + 1
+    if f.wait and not (from <= sel and sel <= s.last) then
+      f.fold, f.wait = true, nil
+    end
+    folds[s.key] = f
+  end
+  self.state.folds = folds
+end
+
+-- Opens the stage around the cursor if it hides the cursor.
+local function reveal_cursor(self)
+  local _, of = stages(self.state.plan)
+  local s = hidden_by(self, of, self.state.sel)
+  if s then
+    self.state.folds[s.key] = { finished = s.finished, fold = false, wait = s.finished }
   end
 end
 
 local function show(self, plan)
-  keep_cursor(self, self.state.plan, plan)
+  local old = self.state.plan
+  if not (old and plan and old.path == plan.path and old.section == plan.section) then
+    old, self.state.sel, self.state.folds = nil, 1, nil
+  end
+  local kept = keep_cursor(self, old, plan)
   self.state.plan, self.state.err = plan, nil
   clamp_cursor(self)
+  update_folds(self)
+  if kept then
+    reveal_cursor(self)
+  elseif plan then
+    -- Its task is gone, so the cursor can go to the stage.
+    local _, of = stages(plan)
+    local s = hidden_by(self, of, self.state.sel)
+    if s then self.state.sel = s.first end
+  end
   self:set_title(plan and string.format("%s %d/%d", plan.title, plan.done, plan.total) or "plan")
   self:redraw()
 end
@@ -143,6 +247,7 @@ local function edit_here(self, ref, change)
     self.cache.message = red(first_line(err))
   elseif plan.focus then
     self.state.sel = plan.focus + 1
+    reveal_cursor(self)
   end
 end
 
@@ -284,6 +389,7 @@ local function on_key(name, fn)
     elseif name == "y" then
       edit_here(self, doomed, { op = "delete" })
     end
+    update_folds(self)
     self:redraw()
   end
 end
@@ -296,11 +402,31 @@ local function on_task(name, fn)
   end)
 end
 
+-- Moves by n of the tasks on screen, past the folded ones.
 local function move_cursor(name, n)
   on_key(name, function(self)
-    self.state.sel = (self.state.sel or 1) + n
-    clamp_cursor(self)
+    local plan = self.state.plan
+    if not plan or #plan.tasks == 0 then return end
+    local _, of = stages(plan)
+    local shown, at = {}, 1
+    for i in ipairs(plan.tasks) do
+      if not hidden_by(self, of, i) then
+        shown[#shown + 1] = i
+        if i <= self.state.sel then at = #shown end
+      end
+    end
+    self.state.sel = shown[math.max(1, math.min(at + n, #shown))]
   end)
+end
+
+local function toggle_fold(self)
+  if not self.state.plan then return end
+  local _, of = stages(self.state.plan)
+  local s = of[self.state.sel]
+  if not s then return end
+  local fold = not is_folded(self, s)
+  self.state.folds[s.key] = { finished = s.finished, fold = fold }
+  if fold then self.state.sel = s.first end
 end
 
 local function change_key(name, change)
@@ -339,6 +465,7 @@ change_key("shift+j", { op = "move", delta = 1 })
 change_key("shift+k", { op = "move", delta = -1 })
 add_key("a", "add ›", false)
 add_key("shift+a", "subtask ›", true)
+on_key("tab", toggle_fold)
 on_task("e", edit_text)
 on_task("enter", edit_text)
 on_task("d", function(self, ref, before)
@@ -408,27 +535,47 @@ local function print_spans(frame, x, y, line, state, selected)
   end
 end
 
+-- A stage's count: its progress, or how much a finished one hides.
+local function stage_count(self, stage)
+  if stage.finished and is_folded(self, stage) then
+    return stage.total .. (stage.total == 1 and " task" or " tasks")
+  end
+  return stage.done .. "/" .. stage.total
+end
+
 -- One entry per screen line. Long tasks wrap under
 -- their text, not under their marker.
-local function layout(tasks, sel, width)
+local function layout(self, width)
+  local sel = self.state.sel
+  local _, of = stages(self.state.plan)
   local lines, first, last = {}, 1, 1
-  for i, task in ipairs(tasks) do
-    local lead = 2 + 2 * task.depth
-    local room = math.max(width - lead - 4, 1)
-    if i == sel then first = #lines + 1 end
-    for n, line in ipairs(wrap_spans(task.spans or { { text = task.text } }, room)) do
-      lines[#lines + 1] = {
-        task = task, line = line, lead = lead,
-        head = n == 1, selected = i == sel,
-      }
+  for i, task in ipairs(self.state.plan.tasks) do
+    if not hidden_by(self, of, i) then
+      local stage = of[i] and of[i].first == i and of[i]
+      local count = stage and stage_count(self, stage)
+      local lead = 2 + 2 * task.depth
+      local room = math.max(width - lead - 4 - (count and #count + 2 or 0), 1)
+      local spans = task.spans or { { text = task.text } }
+      local wrapped = wrap_spans(spans, room)
+      if stage and is_folded(self, stage) and #wrapped > 1 then
+        wrapped = { wrap_spans(spans, math.max(room - 1, 1))[1] }
+        table.insert(wrapped[1], { "…", {} })
+      end
+      if i == sel then first = #lines + 1 end
+      for n, line in ipairs(wrapped) do
+        lines[#lines + 1] = {
+          task = task, line = line, lead = lead,
+          head = n == 1, selected = i == sel, count = n == 1 and count,
+        }
+      end
+      if i == sel then last = #lines end
     end
-    if i == sel then last = #lines end
   end
   return lines, first, last
 end
 
 local function draw_tasks(self, frame)
-  local lines, first, last = layout(self.state.plan.tasks, self.state.sel, frame.width)
+  local lines, first, last = layout(self, frame.width)
   -- Scroll only as far as the cursor's task needs.
   local top = self.cache.top or 1
   if last >= top + frame.height then top = last - frame.height + 1 end
@@ -444,6 +591,7 @@ local function draw_tasks(self, frame)
       frame:print(l.lead + 1, y, MARK_STYLE[state](MARK[state]))
     end
     print_spans(frame, l.lead + 5, y, l.line, state, l.selected)
+    if l.count then frame:print_right(y, dim(l.count)) end
   end
 end
 
@@ -500,7 +648,7 @@ local function draw_footer(self, frame)
     line:hints{
       { key = "space", label = "done" }, { key = "~", label = "doing" },
       { key = "a", label = "add" }, { key = "A", label = "sub" },
-      { key = "e", label = "edit" }, { key = "dd", label = "del" },
+      { key = "e", label = "edit" }, { key = "tab", label = "fold" }, { key = "dd", label = "del" },
       { key = "J/K", label = "move" }, { key = "s", label = "send" },
       { key = "q", label = "quit" },
     }

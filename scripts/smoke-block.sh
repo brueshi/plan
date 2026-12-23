@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REX=${1:-rex}
-PARTS="show draw edit methods agent toggle"
+PARTS="show draw fold cursor edit methods agent toggle"
 
 # A Unix socket path has a limit of about 100
 # bytes, so this can't use the long TMPDIR.
@@ -131,6 +131,57 @@ part_draw() {
   eventually "a short block has no detail area" gone lacks "About"
 }
 
+part_fold() {
+  open_plan '- [x] One\n  - [x] A\n  - [x] B\n- [~] Two\n  - [x] C\n  - [ ] D\n- [x] Three is finished and has a name too long to fit on one line\n  - [x] E\n- [ ] Loose\n'
+  eventually "a finished stage folds to one line" $'▸ [x] One                                            2 tasks\n  [~] Two' screen "$B"
+  eventually "an open stage shows its progress" $'1/2\n    [x] C\n    [ ] D' screen "$B"
+  eventually "a long name is cut short" $'too long to…   1 task\n  [ ] Loose' screen "$B"
+  press j
+  eventually "j skips what is folded" '"selected":"Two"' current "$B"
+  press shift+g
+  eventually "G goes to the last task" '"selected":"Loose"' current "$B"
+  press k tab
+  eventually "tab opens a stage" $'on one line\n    [x] E' screen "$B"
+  press j
+  eventually "the cursor goes in" '"selected":"E"' current "$B"
+  press tab
+  eventually "tab folds it from inside" '"selected":"Three' current "$B"
+  eventually "and it is folded" $'1 task\n  [ ] Loose' screen "$B"
+  press shift+a
+  eventually "A works on a folded stage" "subtask ›" screen "$B"
+  type_text "F"
+  press enter
+  eventually "and opens it at the new task" '▸   [ ] F' screen "$B"
+  press k k k k tab
+  eventually "a stage with work left folds by hand" "▸ [~] Two" screen "$B"
+  eventually "and still shows its progress" $'1/2\n  [x] Three' screen "$B"
+  rexc api call server.plugin_restart '{"name":"plan"}' >/dev/null
+  eventually "the block comes back after a restart" '"task":"G"' call add '{"text":"G"}'
+  eventually "with its folds" $'1/2\n  [x] Three' screen "$B"
+}
+
+# An agent's edits never move the cursor.
+part_cursor() {
+  open_plan '- [~] One\n  - [x] A\n  - [ ] Run tests\n- [ ] Two\n  - [ ] Run tests\n'
+  press j j
+  eventually "the cursor is in a stage" '"selected":"Run tests"' current "$B"
+  printf -- '- [x] One\n  - [x] A\n  - [x] Run tests\n- [ ] Two\n  - [ ] Run tests\n' > "$PLAN"
+  eventually "a stage finished around the cursor stays open" '▸   [x] Run tests' screen "$B"
+  press k k
+  eventually "also on its own line" $'▸ [x] One                                                2/2\n    [x] A' screen "$B"
+  press j j j
+  eventually "it folds when the cursor leaves" $'  [x] One                                            2 tasks\n▸ [ ] Two' screen "$B"
+  press j
+  eventually "the cursor is on a duplicate" $'▸   [ ] Run tests' screen "$B"
+  printf -- '- [ ] Zero\n  - [ ] Run tests\n- [ ] One\n  - [x] A\n  - [ ] Run tests\n- [ ] Two\n  - [ ] New\n  - [ ] Run tests\n' > "$PLAN"
+  eventually "it stays on the right duplicate" $'    [ ] New\n▸   [ ] Run tests' screen "$B"
+  eventually "a stage that gets new work opens" $'1/2\n    [x] A' screen "$B"
+  printf -- '- [x] One\n  - [x] A\n- [ ] Two\n  - [ ] Run tests\n' > "$PLAN"
+  eventually "a stage finished elsewhere folds" $'1 task\n  [ ] Two' screen "$B"
+  printf -- '- [x] One\n  - [x] A\n  - [x] Run tests\n- [ ] Two\n' > "$PLAN"
+  eventually "a stage opens for a task that moves into it" $'▸   [x] Run tests\n  [ ] Two' screen "$B"
+}
+
 part_edit() {
   open_plan '- [ ] A\n- [ ] B\n'
   eventually "opens a plan to edit" "▸ [ ] A" screen "$B"
@@ -176,7 +227,8 @@ part_edit() {
   press d d y
   file_is "y deletes the note too" '- [ ] B'
 
-  press q
+  # The block can close before it answers the key.
+  press q 2>/dev/null || true
   gone() { rexc block ls -s "$S" --json | jq --arg b "$B" '[.blocks[] | select(.block_id == $b)] | length'; }
   eventually "q closes the block" 0 gone
 }
