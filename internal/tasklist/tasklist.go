@@ -1,6 +1,7 @@
 // Package tasklist reads and edits GitHub-style task lists inside
-// arbitrary markdown. Only task lines are ever rewritten. Every other
-// byte of the file, line endings included, is preserved.
+// arbitrary markdown. Only task lines are ever rewritten. The notes
+// under a task move and go with it. Every other byte of the file, line
+// endings included, is preserved.
 package tasklist
 
 import (

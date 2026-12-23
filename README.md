@@ -79,7 +79,19 @@ agent:
 
 Rex Server 1.1, now on the preview channel, can run `plan` as a block of
 its own instead of a program in a terminal. It has the same keys as the
-pane.
+pane, and it shows more:
+
+- The title is the plan's top-level heading.
+- Bold, `code`, and links are drawn as such.
+- A stage, which is a top-level task with subtasks, shows its progress. It
+  folds to one line when it is finished, but never around your cursor.
+- An area at the bottom shows the selected task's notes. For a task without
+  notes, it shows the paragraph that opens the plan.
+- Tasks can name files. Type `@view.go` or `@view.go:120` in the add or edit
+  prompt and press Enter to pick from the repo's files. The plan keeps the
+  path as plain text. Press `o` to open it in Neovim.
+
+To install it:
 
 1. Copy [`contrib/rex/plan_block.lua`](contrib/rex/plan_block.lua) next to
    `plan.lua`.
@@ -110,6 +122,10 @@ rex block new com.brueshi.plan.checklist '{"plan":"/path/to/design.md#rollout"}'
 
 Known limits:
 
+- The list of files opens after you press Enter, not while you type. Rex
+  doesn't pass a block the keys you press in a prompt.
+- `@` searches the git repo where the block was opened. In a folder that
+  holds several repos, it searches all of them.
 - While you type in the block's prompt, Rex holds calls to that block's
   methods until you press Enter or Escape.
 - An open block keeps the methods it started with. After you update
@@ -153,11 +169,19 @@ active-plan pointers are stored in `$XDG_STATE_HOME/plan`, or
 | `~` | Toggle in progress |
 | `a` / `A` | Add a task below / add a subtask |
 | `e` or `enter` | Edit |
-| `dd` | Delete. Asks first when the task has subtasks |
+| `dd` | Delete. Asks first when the task has subtasks or notes |
 | `J` / `K` | Move the task down / up |
 | `s` | Send the task to the agent beside the pane |
 | `w` | On the waiting screen, ask the agent to write its plan |
 | `q` | Quit |
+
+These work only in the native block:
+
+| Key | Action |
+| --- | --- |
+| `tab` | Fold or open the stage |
+| `o` | Open the task's file in Neovim, at its line |
+| `@name` | In the add and edit prompts, pick a file |
 
 ## Format
 
@@ -168,11 +192,13 @@ Plans are GitHub task lists, plus `[~]` for work in progress:
 - [~] In progress
 - [x] Done
   - [ ] Indented tasks are subtasks
+  Other indented lines are the task's notes
 ```
 
 A plan can be a whole file or one section of a larger document. `plan`
 rewrites only task lines and keeps every other byte, line endings
-included. Task-like lines in fenced code blocks are ignored.
+included. A task's notes move with it, and are deleted with it. Task-like
+lines in fenced code blocks are ignored.
 
 ## How it works with an agent
 
@@ -199,6 +225,7 @@ included. Task-like lines in fenced code blocks are ignored.
 
 ```sh
 go test -race ./...
+scripts/smoke-block.sh    # the block, on throwaway Rex servers
 ```
 
 ## License

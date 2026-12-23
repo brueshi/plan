@@ -555,6 +555,8 @@ end
 
 local function toggle_fold(self)
   if not self.state.plan then return end
+  -- A block saved by an older version has no folds yet.
+  if not self.state.folds then update_folds(self) end
   local _, of = stages(self.state.plan)
   local s = of[self.state.sel]
   if not s then return end
