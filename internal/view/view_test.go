@@ -206,6 +206,19 @@ func TestDelete(t *testing.T) {
 	}
 }
 
+func TestDeleteAsksWhenNotesGoToo(t *testing.T) {
+	m, path := openPlan(t, "- [ ] A\n  a note\n- [ ] B\n", "")
+
+	m = press(t, m, "d", "d")
+	if m.mode != confirmingDelete || !strings.Contains(screen(m), "its notes? y/n") {
+		t.Fatalf("deleting notes should ask first:\n%s", screen(m))
+	}
+	press(t, m, "y")
+	if got := fileText(t, path); got != "- [ ] B\n" {
+		t.Fatalf("y should delete the notes too: %q", got)
+	}
+}
+
 func TestMoveKeepsCursorOnItem(t *testing.T) {
 	m, path := openPlan(t, "- [ ] A\n- [ ] B\n- [ ] C\n", "")
 

@@ -83,7 +83,7 @@ func TestJSON(t *testing.T) {
 	}
 
 	plan := filepath.Join(t.TempDir(), "design.md")
-	src := "- [ ] Outside\n## Rollout\n- [x] A\n  - [~] B\n- [ ] C\n"
+	src := "- [ ] Outside\n## Rollout\n- [x] A\n  - [~] B\n- [ ] C\n  one\n  two\n"
 	if err := os.WriteFile(plan, []byte(src), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestJSON(t *testing.T) {
 	want := `{"path":"` + plan + `","section":"Rollout","title":"design.md › Rollout","done":1,"total":3,` +
 		`"tasks":[{"text":"A","state":"done","depth":0},` +
 		`{"text":"B","state":"in_progress","depth":1},` +
-		`{"text":"C","state":"todo","depth":0}]}`
+		`{"text":"C","state":"todo","depth":0,"notes":"one\ntwo"}]}`
 	if got := runOK(t, "json"); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}

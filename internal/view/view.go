@@ -342,7 +342,7 @@ func (m Model) normalKey(key string) (tea.Model, tea.Cmd) {
 		m.chord = ""
 		switch {
 		case pending == "d" && key == "d":
-			if m.hasChildren() {
+			if m.deletesMore() != "" {
 				m.mode = confirmingDelete
 				return m, nil
 			}
@@ -462,9 +462,18 @@ func (m Model) planRef() string {
 	return path + "#" + m.sec.Heading
 }
 
-func (m Model) hasChildren() bool {
-	next := m.cursor + 1
-	return next < len(m.items) && m.items[next].Parent == m.items[m.cursor].Index
+// deletesMore names what else goes when the cursor's task is deleted,
+// or is empty when nothing does. The view doesn't draw notes, so
+// deleting them without asking would lose text you can't see.
+func (m Model) deletesMore() string {
+	it, next := m.items[m.cursor], m.cursor+1
+	if next < len(m.items) && m.items[next].Parent == it.Index {
+		return "subtasks"
+	}
+	if it.HasNotes() {
+		return "notes"
+	}
+	return ""
 }
 
 func (m Model) confirmKey(key string) (tea.Model, tea.Cmd) {

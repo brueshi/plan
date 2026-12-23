@@ -159,8 +159,7 @@ func (m Model) rule() string {
 func (m Model) footer() string {
 	switch {
 	case m.mode == confirmingDelete:
-		return errStyle.Render(truncate(fmt.Sprintf(
-			"Delete %q and its subtasks? y/n", m.items[m.cursor].Text), m.width))
+		return errStyle.Render(truncate(m.deleteQuestion(), m.width))
 	case m.mode != normal:
 		return m.input.View()
 	case m.err != nil:
@@ -171,6 +170,15 @@ func (m Model) footer() string {
 		return dimStyle.Render(truncate(waitingHelpText, m.width))
 	}
 	return dimStyle.Render(truncate(helpText, m.width))
+}
+
+func (m Model) deleteQuestion() string {
+	question := fmt.Sprintf("Delete %q", m.items[m.cursor].Text)
+	// Another writer may have removed them since.
+	if more := m.deletesMore(); more != "" {
+		question += " and its " + more
+	}
+	return question + "? y/n"
 }
 
 // errText favors short messages: the footer is one line,

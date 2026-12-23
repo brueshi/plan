@@ -421,3 +421,81 @@ func TestRefSurvivesInsertions(t *testing.T) {
 		t.Fatalf("located line %d, want 3", got.Line)
 	}
 }
+
+func TestNotes(t *testing.T) {
+	src := "- [ ] A\n" +
+		"  one\n" +
+		"    deeper\n" +
+		"\n" +
+		"  - plain bullet\n" +
+		"  - [ ] A1\n" +
+		"    under A1\n" +
+		"  under A again\n" +
+		"- [ ] B\n" +
+		"  ```\n" +
+		"  - [ ] hidden\n" +
+		"\n" +
+		"  ```\n" +
+		"- [ ] C\n" +
+		"\ttabbed\n" +
+		"At the margin\n" +
+		"  indented under nothing\n"
+	d := Parse([]byte(src))
+	want := map[string]string{
+		"A":  "one\n  deeper\n\n- plain bullet\n\nunder A again",
+		"A1": "under A1",
+		"B":  "```\n- [ ] hidden\n\n```",
+		"C":  "tabbed",
+	}
+	items := d.Items(d.Whole())
+	if len(items) != len(want) {
+		t.Fatalf("items %q", texts(items))
+	}
+	for _, it := range items {
+		if got := d.Notes(it); got != want[it.Text] || it.HasNotes() != (got != "") {
+			t.Errorf("notes of %s = %q, want %q", it.Text, got, want[it.Text])
+		}
+	}
+}
+
+func TestNotesGoWithTheirTask(t *testing.T) {
+	const src = "- [ ] A\n  note A\n\n- [ ] B\n  - [ ] B1\n    note B1\n  note B\n- [ ] C\n"
+	tests := []struct {
+		name, item, want string
+		op               func(*Document, Item) error
+	}{
+		{"move down", "A", "- [ ] B\n  - [ ] B1\n    note B1\n  note B\n\n- [ ] A\n  note A\n- [ ] C\n",
+			func(d *Document, it Item) error { _, err := d.Move(it, 1); return err }},
+		{"move up", "C", "- [ ] A\n  note A\n\n- [ ] C\n- [ ] B\n  - [ ] B1\n    note B1\n  note B\n",
+			func(d *Document, it Item) error { _, err := d.Move(it, -1); return err }},
+		{"delete", "B", "- [ ] A\n  note A\n\n- [ ] C\n",
+			func(d *Document, it Item) error { return d.Delete(it) }},
+		{"delete a subtask", "B1", "- [ ] A\n  note A\n\n- [ ] B\n  note B\n- [ ] C\n",
+			func(d *Document, it Item) error { return d.Delete(it) }},
+		{"add after", "A", "- [ ] A\n  note A\n- [ ] New\n\n- [ ] B\n  - [ ] B1\n    note B1\n  note B\n- [ ] C\n",
+			func(d *Document, it Item) error { _, err := d.Insert(it, "New", false); return err }},
+		{"add under", "A", "- [ ] A\n  note A\n  - [ ] New\n\n- [ ] B\n  - [ ] B1\n    note B1\n  note B\n- [ ] C\n",
+			func(d *Document, it Item) error { _, err := d.Insert(it, "New", true); return err }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := Parse([]byte(src))
+			if err := tt.op(d, mustFind(t, d, d.Whole(), tt.item)); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(d.Bytes()); got != tt.want {
+				t.Fatalf("got:\n%s\nwant:\n%s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDeleteStopsWhereAnOpenFenceLeavesTheList(t *testing.T) {
+	d := Parse([]byte("- [ ] A\n  ```\n  code\n\nProse to keep\n- [ ] B\n"))
+	if err := d.Delete(mustFind(t, d, d.Whole(), "A")); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(d.Bytes()); got != "\nProse to keep\n- [ ] B\n" {
+		t.Fatalf("got %q", got)
+	}
+}

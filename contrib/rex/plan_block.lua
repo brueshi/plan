@@ -146,9 +146,11 @@ local function edit_here(self, ref, change)
   end
 end
 
-local function has_subtasks(self)
+-- What else goes when the cursor's task is deleted, if anything.
+local function deletes_more(self)
   local tasks, i = self.state.plan.tasks, self.state.sel
-  return tasks[i + 1] ~= nil and tasks[i + 1].depth > tasks[i].depth
+  if tasks[i + 1] and tasks[i + 1].depth > tasks[i].depth then return "subtasks" end
+  return tasks[i].notes and "notes"
 end
 
 -- The agent -------------------------------------------------------------
@@ -336,8 +338,8 @@ on_task("enter", edit_text)
 on_task("d", function(self, ref, before)
   if before ~= "d" then
     self.cache.before = "d"
-  elseif has_subtasks(self) then
-    self.cache.doomed = ref
+  elseif deletes_more(self) then
+    self.cache.doomed, self.cache.doomed_more = ref, deletes_more(self)
   else
     edit_here(self, ref, { op = "delete" })
   end
@@ -411,7 +413,7 @@ local function draw_footer(self, frame)
   local line = frame:row(2)
   if self.cache.doomed then
     line:print(1, 1, red('Delete "' .. rex.text.truncate(self.cache.doomed.task,
-      math.max(frame.width - 34, 8)) .. '" and its subtasks? y/n'))
+      math.max(frame.width - 34, 8)) .. '" and its ' .. self.cache.doomed_more .. "? y/n"))
   elseif self.cache.message then
     line:print(1, 1, self.cache.message)
   elseif self.state.err then

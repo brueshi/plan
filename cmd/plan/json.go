@@ -29,6 +29,7 @@ type taskJSON struct {
 	Text  string `json:"text"`
 	State string `json:"state"`
 	Depth int    `json:"depth"`
+	Notes string `json:"notes,omitempty"`
 }
 
 // writeJSON prints the plan that args name. It prints null when there
@@ -77,6 +78,7 @@ func newPlanJSON(t active.Target, doc *tasklist.Document) (planJSON, error) {
 			Text:  it.Text,
 			State: stateName(it.State),
 			Depth: it.Depth,
+			Notes: doc.Notes(it),
 		})
 	}
 	return out, nil

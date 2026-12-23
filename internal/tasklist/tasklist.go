@@ -70,9 +70,10 @@ type Item struct {
 	State  State
 	Text   string
 
-	group   int // run of list lines; nesting never crosses runs
-	end     int // last line of the item's subtree
-	width   int // indentation width, tabs expanded
+	group   int   // run of list lines; nesting never crosses runs
+	end     int   // last line of the item's subtree and notes
+	notes   []int // lines of its notes, in order
+	width   int   // indentation width, tabs expanded
 	indent  string
 	bullet  string
 	gap     string
@@ -161,19 +162,37 @@ func (d *Document) Bytes() []byte {
 func (d *Document) index() {
 	d.items, d.headings = nil, nil
 	var fence string // opening fence run, empty outside a fence
+	var fenceAt int  // line that opened it
 	var stack []int  // open item indices, innermost last
 	group := 0
 	endRun := func() { stack, group = nil, group+1 }
+	// note gives lines from to to, both included, to the innermost
+	// open item that they are indented under.
+	note := func(from, to int) {
+		w := indentWidth(leadingSpace(d.lines[from].text))
+		for i := len(stack) - 1; i >= 0; i-- {
+			it := &d.items[stack[i]]
+			if it.width >= w {
+				continue
+			}
+			for n := from; n <= to; n++ {
+				it.notes = append(it.notes, n)
+			}
+			it.end = to
+			return
+		}
+	}
 
 	for n, l := range d.lines {
 		if fence != "" {
 			if closesFence(l.text, fence) {
 				fence = ""
+				note(fenceAt, n)
 			}
 			continue
 		}
 		if m := fenceRe.FindStringSubmatch(l.text); m != nil {
-			fence = m[2]
+			fence, fenceAt = m[2], n
 			if m[1] == "" {
 				endRun()
 			}
@@ -197,6 +216,9 @@ func (d *Document) index() {
 		}
 		loc := taskRe.FindStringSubmatchIndex(l.text)
 		if loc == nil {
+			if strings.TrimSpace(l.text) != "" {
+				note(n, n)
+			}
 			continue
 		}
 		parent := -1
@@ -225,6 +247,23 @@ func (d *Document) index() {
 		stack = append(stack, it.Index)
 	}
 
+	// A fence that never closes hides the rest of the file. Only its
+	// indented lines are a note, so a delete can't take the rest too.
+	if fence != "" && len(stack) > 0 {
+		last := fenceAt
+		for n := fenceAt; n < len(d.lines); n++ {
+			t := d.lines[n].text
+			if strings.TrimSpace(t) == "" {
+				continue
+			}
+			if !startsIndented(t) {
+				break
+			}
+			last = n
+		}
+		note(fenceAt, last)
+	}
+
 	// Children follow parents, so a reverse pass sees
 	// every descendant before its ancestor.
 	for i := len(d.items) - 1; i >= 0; i-- {
@@ -240,6 +279,10 @@ func closesFence(text, fence string) bool {
 		return false
 	}
 	return strings.Trim(t, string(fence[0])) == ""
+}
+
+func leadingSpace(text string) string {
+	return text[:len(text)-len(strings.TrimLeft(text, " \t"))]
 }
 
 func startsIndented(text string) bool {
@@ -313,6 +356,38 @@ func (d *Document) Items(sec Section) []Item {
 		}
 	}
 	return out
+}
+
+// Notes returns the text written under an item: every line indented
+// under it that isn't a task or part of one. Shared indentation is
+// removed, and one empty line stands for any gap.
+func (d *Document) Notes(it Item) string {
+	indent := -1
+	for _, n := range it.notes {
+		t := d.lines[n].text
+		if strings.TrimSpace(t) == "" {
+			continue
+		}
+		if w := indentWidth(leadingSpace(t)); indent < 0 || w < indent {
+			indent = w
+		}
+	}
+	var out []string
+	for i, n := range it.notes {
+		if i > 0 && n != it.notes[i-1]+1 {
+			out = append(out, "")
+		}
+		t := d.lines[n].text
+		space := leadingSpace(t)
+		left := max(indentWidth(space)-indent, 0)
+		out = append(out, strings.Repeat(" ", left)+t[len(space):])
+	}
+	return strings.Join(out, "\n")
+}
+
+// HasNotes reports whether an item has any notes.
+func (it Item) HasNotes() bool {
+	return len(it.notes) > 0
 }
 
 // Progress counts finished tasks in a section.
@@ -439,7 +514,7 @@ func (d *Document) SetText(it Item, text string) (Item, error) {
 }
 
 // Insert adds a todo after an item: as the sibling that follows its
-// subtree, or as its last child.
+// subtree and notes, or as its last child.
 func (d *Document) Insert(after Item, text string, asChild bool) (Item, error) {
 	text, err := cleanText(text)
 	if err != nil {
@@ -501,7 +576,7 @@ func (d *Document) Append(sec Section, text string) (Item, error) {
 	return d.itemAt(itemLine)
 }
 
-// Delete removes an item and its subtree.
+// Delete removes an item, its notes, and its subtree.
 func (d *Document) Delete(it Item) error {
 	c, err := d.current(it)
 	if err != nil {
@@ -515,7 +590,7 @@ func (d *Document) Delete(it Item) error {
 
 // Move swaps an item's subtree with the previous (delta < 0) or next
 // (delta > 0) sibling's, and returns the item at its new position.
-// Lines between the two stay where they are.
+// Notes go with their item. Other lines between the two stay.
 func (d *Document) Move(it Item, delta int) (Item, error) {
 	c, err := d.current(it)
 	if err != nil {
