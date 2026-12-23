@@ -1,35 +1,51 @@
 #!/bin/bash
-# Runs the Rex block on a throwaway Rex server and checks what it
+# Runs the Rex block on throwaway Rex servers and checks what it
 # draws and returns. Rex's block API is experimental, so run this
 # after each Rex update. Your own Rex server is never touched.
 #
 #   scripts/smoke-block.sh [PATH_TO_REX]     needs Rex Server 1.1, jq
+#
+# The parts don't depend on each other. Each has its own server, and
+# they run at the same time.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REX=${1:-rex}
+PARTS="show edit methods agent toggle"
 
 # A Unix socket path has a limit of about 100
 # bytes, so this can't use the long TMPDIR.
-T=$(mktemp -d /tmp/plan-smoke.XXXXXX)
-SERVER=unix://$T/s.sock
-CONF=$T/config/rex
-mkdir -p "$CONF" "$T/home" "$T/work"
+ROOT=$(mktemp -d /tmp/plan-smoke.XXXXXX)
+trap 'rm -rf "$ROOT"' EXIT
 
 rexc() {
   env -i PATH="$PATH" HOME="$T/home" LANG=en_US.UTF-8 TERM=xterm-256color SHELL=/bin/sh \
     XDG_CONFIG_HOME="$T/config" XDG_STATE_HOME="$T/state" REX_CONFIG="$CONF/init.lua" \
     "$REX" -S "$SERVER" --autostart=false "$@"
 }
-finish() {
+
+# run_part NAME: starts a server, runs part_NAME on it, and stops it.
+run_part() {
+  T=$ROOT/$1
+  SERVER=unix://$T/s.sock
+  CONF=$T/config/rex
+  mkdir -p "$CONF" "$T/home" "$T/work"
+  trap finish_part EXIT
+  cp contrib/rex/plan.lua contrib/rex/plan_block.lua "$CONF/"
+  echo "require('plan').setup{ block = true, bin = '$ROOT/plan' }" > "$CONF/init.lua"
+  printf -- '- [x] First\n- [~] Second\n  - [ ] Third\n' > "$T/work/PLAN.md"
+  rexc server run --listen "$SERVER" --state-dir "$T/server" > "$T/server.log" 2>&1 &
+  eventually "the plugin starts" "plugin: plan: running" rexc server status
+  S=$(rexc new smoke --json | jq -r .session_id)
+  "part_$1"
+}
+finish_part() {
   local code=$?
   if [ $code -ne 0 ]; then
     grep -E 'plugin=plan.*(WARN|ERROR|failed)' "$T/server.log" | tail -5 || true
   fi
   rexc server stop >/dev/null 2>&1 || true
   wait 2>/dev/null || true
-  rm -rf "$T"
 }
-trap finish EXIT
 
 # eventually WHAT WANT CMD...: CMD's output comes to contain WANT.
 eventually() {
@@ -44,20 +60,18 @@ eventually() {
   exit 1
 }
 
-go build -o "$T/plan" ./cmd/plan
-cp contrib/rex/plan.lua contrib/rex/plan_block.lua "$CONF/"
-echo "require('plan').setup{ block = true, bin = '$T/plan' }" > "$CONF/init.lua"
-printf -- '- [x] First\n- [~] Second\n  - [ ] Third\n' > "$T/work/PLAN.md"
-
-rexc server run --listen "$SERVER" --state-dir "$T/server" > "$T/server.log" 2>&1 &
-eventually "the plugin starts" "plugin: plan: running" rexc server status
-
-S=$(rexc new smoke --json | jq -r .session_id)
 open_block() {
   local id
   id=$(rexc block new -s "$S" com.brueshi.plan.checklist "$1" --json | jq -r '.block_ids[0]')
   rexc block call -s "$S" -b "$id" resize '{"columns":60,"rows":12}' >/dev/null
   echo "$id"
+}
+# open_plan MARKDOWN: opens a block on a new plan, as $PLAN and $B.
+open_plan() {
+  PLAN=$T/plan.md
+  # shellcheck disable=SC2059 # the plan has \n in it
+  printf -- "$1" > "$PLAN"
+  B=$(open_block "{\"plan\":\"$PLAN\"}")
 }
 screen() { rexc capture -s "$S" -b "$1"; }
 current() { rexc block call -s "$S" -b "$1" current; }
@@ -69,85 +83,103 @@ call() { rexc block call -s "$S" -b "$B" "$@"; }
 file_is() { eventually "$1" "<$2>" show_file; }
 show_file() { echo "<$(cat "$PLAN")>"; }
 
-B=$(open_block "{\"dir\":\"$T/work\"}")
-eventually "draws the repo's plan" "▸ [x] First" screen "$B"
-eventually "shows progress" "1/3" screen "$B"
-eventually "current returns the tasks" '"state":"in_progress","text":"Second"' current "$B"
+part_show() {
+  B=$(open_block "{\"dir\":\"$T/work\"}")
+  eventually "draws the repo's plan" "▸ [x] First" screen "$B"
+  eventually "shows progress" "1/3" screen "$B"
+  eventually "current returns the tasks" '"state":"in_progress","text":"Second"' current "$B"
 
-press j j
-eventually "keys move the cursor" '"selected":"Third"' current "$B"
-printf -- '- [ ] New\n- [x] First\n- [~] Second\n  - [ ] Third\n' > "$T/work/PLAN.md"
-eventually "the screen follows the file" "1/4" screen "$B"
-eventually "the cursor stays on its task" '"selected":"Third"' current "$B"
+  press j j
+  eventually "keys move the cursor" '"selected":"Third"' current "$B"
+  printf -- '- [ ] New\n- [x] First\n- [~] Second\n  - [ ] Third\n' > "$T/work/PLAN.md"
+  eventually "the screen follows the file" "1/4" screen "$B"
+  eventually "the cursor stays on its task" '"selected":"Third"' current "$B"
 
-printf -- '- [ ] From the session\n' > "$T/work/active.md"
-env XDG_STATE_HOME="$T/state" REX_SESSION="$S" "$T/plan" use "$T/work/active.md" >/dev/null
-eventually "switches to the session's plan" "From the session" screen "$B"
-P=$(open_block "{\"plan\":\"$T/work/PLAN.md\"}")
-eventually "a named plan stays put" "Second" screen "$P"
+  printf -- '- [ ] From the session\n' > "$T/work/active.md"
+  env XDG_STATE_HOME="$T/state" REX_SESSION="$S" "$ROOT/plan" use "$T/work/active.md" >/dev/null
+  eventually "switches to the session's plan" "From the session" screen "$B"
+  P=$(open_block "{\"plan\":\"$T/work/PLAN.md\"}")
+  eventually "a named plan stays put" "Second" screen "$P"
 
-rexc api call server.plugin_restart '{"name":"plan"}' >/dev/null
-printf -- '- [x] After the restart\n' > "$T/work/active.md"
-eventually "keeps updating after a restart" "After the restart" screen "$B"
+  rexc api call server.plugin_restart '{"name":"plan"}' >/dev/null
+  printf -- '- [x] After the restart\n' > "$T/work/active.md"
+  eventually "keeps updating after a restart" "After the restart" screen "$B"
 
-rm "$T/work/active.md" "$T/work/PLAN.md"
-eventually "says when there is no plan" "No plan for this session" screen "$B"
-eventually "current says so too" '"found":false' current "$B"
-eventually "shows an error" "no such file" screen "$P"
-
-# Edits, each from the last one's result.
-mkdir "$T/edit"
-PLAN=$T/edit/plan.md
-printf -- '- [ ] A\n- [ ] B\n' > "$PLAN"
-B=$(open_block "{\"plan\":\"$PLAN\"}")
-eventually "opens a plan to edit" "▸ [ ] A" screen "$B"
-press space
-file_is "space checks off" $'- [x] A\n- [ ] B'
-press x
-file_is "and unchecks" $'- [ ] A\n- [ ] B'
-type_text "~"
-file_is "~ marks in progress" $'- [~] A\n- [ ] B'
-press shift+j
-file_is "J moves the task down" $'- [ ] B\n- [~] A'
-eventually "the cursor goes with it" "▸ [~] A" screen "$B"
-press shift+k
-file_is "K moves it up" $'- [~] A\n- [ ] B'
-press shift+a
-eventually "A asks for a subtask" "subtask ›" screen "$B"
-type_text "- odd \"text\" 猫"
-press enter
-file_is "A adds a subtask" $'- [~] A\n  - [ ] - odd "text" 猫\n- [ ] B'
-eventually "the cursor goes to it" "▸   [ ] - odd" screen "$B"
-press e
-eventually "e starts from the text" 'edit ›  - odd "text"' screen "$B"
-type_text "!"
-press enter
-file_is "e changes the text" $'- [~] A\n  - [ ] - odd "text" 猫!\n- [ ] B'
-press a
-eventually "a asks for a task" "add ›" screen "$B"
-press esc
-press g d d
-eventually "dd asks when there are subtasks" "and its subtasks? y/n" screen "$B"
-press n
-eventually "n keeps them" "space done" screen "$B"
-press d j d
-file_is "d, another key, d deletes nothing" $'- [~] A\n  - [ ] - odd "text" 猫!\n- [ ] B'
-press g d d y
-file_is "y deletes them" '- [ ] B'
-
-eventually "add works for an agent" '"task":"C"' call add '{"text":"C"}'
-eventually "and under a task" '"task":"D"' call add '{"text":"D","under":"c"}'
-eventually "set_state works too" '"state":"in_progress"' call set_state '{"task":"d","state":"in_progress"}'
-file_is "the agent's edits are in the file" $'- [ ] B\n- [ ] C\n  - [~] D'
-eventually "they leave the cursor alone" '"selected":"B"' current "$B"
-eventually "a bad state is refused" "use todo, in_progress, or done" call set_state '{"task":"d","state":"x"}'
-
-# A pane that says it is Claude Code, and prints what is typed.
-agent() {
-  printf '#!/bin/sh\nprintf "\\033]7501;state=%s:app=claude-code\\033\\\\"\nexec cat\n' "$1" > "$T/agent-$1"
-  chmod +x "$T/agent-$1"
-  rexc run -s "$S" --json -- "$T/agent-$1" | jq -r '.block_ids[0]'
+  rm "$T/work/active.md" "$T/work/PLAN.md"
+  eventually "says when there is no plan" "No plan for this session" screen "$B"
+  eventually "current says so too" '"found":false' current "$B"
+  eventually "shows an error" "no such file" screen "$P"
 }
+
+part_edit() {
+  open_plan '- [ ] A\n- [ ] B\n'
+  eventually "opens a plan to edit" "▸ [ ] A" screen "$B"
+  press space
+  file_is "space checks off" $'- [x] A\n- [ ] B'
+  press x
+  file_is "and unchecks" $'- [ ] A\n- [ ] B'
+  type_text "~"
+  file_is "~ marks in progress" $'- [~] A\n- [ ] B'
+  press shift+j
+  file_is "J moves the task down" $'- [ ] B\n- [~] A'
+  eventually "the cursor goes with it" "▸ [~] A" screen "$B"
+  press shift+k
+  file_is "K moves it up" $'- [~] A\n- [ ] B'
+  press shift+a
+  eventually "A asks for a subtask" "subtask ›" screen "$B"
+  type_text "- odd \"text\" 猫"
+  press enter
+  file_is "A adds a subtask" $'- [~] A\n  - [ ] - odd "text" 猫\n- [ ] B'
+  eventually "the cursor goes to it" "▸   [ ] - odd" screen "$B"
+  press e
+  eventually "e starts from the text" 'edit ›  - odd "text"' screen "$B"
+  type_text "!"
+  press enter
+  file_is "e changes the text" $'- [~] A\n  - [ ] - odd "text" 猫!\n- [ ] B'
+  press a
+  eventually "a asks for a task" "add ›" screen "$B"
+  press esc
+  press g d d
+  eventually "dd asks when there are subtasks" "and its subtasks? y/n" screen "$B"
+  press n
+  eventually "n keeps them" "space done" screen "$B"
+  press d j d
+  file_is "d, another key, d deletes nothing" $'- [~] A\n  - [ ] - odd "text" 猫!\n- [ ] B'
+  press g d d y
+  file_is "y deletes them" '- [ ] B'
+  printf -- '- [ ] N\n  a note\n- [ ] B\n' > "$PLAN"
+  eventually "the block shows a task with a note" "[ ] N" screen "$B"
+  press g d d
+  eventually "dd asks when there are notes" "and its notes? y/n" screen "$B"
+  press n shift+j
+  file_is "a note moves with its task" $'- [ ] B\n- [ ] N\n  a note'
+  press d d y
+  file_is "y deletes the note too" '- [ ] B'
+
+  press q
+  gone() { rexc block ls -s "$S" --json | jq --arg b "$B" '[.blocks[] | select(.block_id == $b)] | length'; }
+  eventually "q closes the block" 0 gone
+}
+
+part_methods() {
+  open_plan '- [ ] B\n'
+  eventually "opens a plan for an agent" "▸ [ ] B" screen "$B"
+  eventually "add works for an agent" '"task":"C"' call add '{"text":"C"}'
+  eventually "and under a task" '"task":"D"' call add '{"text":"D","under":"c"}'
+  eventually "set_state works too" '"state":"in_progress"' call set_state '{"task":"d","state":"in_progress"}'
+  file_is "the agent's edits are in the file" $'- [ ] B\n- [ ] C\n  - [~] D'
+  eventually "they leave the cursor alone" '"selected":"B"' current "$B"
+  eventually "a bad state is refused" "use todo, in_progress, or done" call set_state '{"task":"d","state":"x"}'
+}
+
+part_agent() {
+  # A pane that says it is Claude Code, and prints what is typed.
+  agent() {
+    printf '#!/bin/sh\nprintf "\\033]7501;state=%s:app=claude-code\\033\\\\"\nexec cat\n' "$1" > "$T/agent-$1"
+    chmod +x "$T/agent-$1"
+    rexc run -s "$S" --json -- "$T/agent-$1" | jq -r '.block_ids[0]'
+}
+open_plan '- [ ] B\n- [ ] C\n'
 press s
 eventually "s says when there is no agent" "no claude pane" screen "$B"
 A=$(agent blocked)
@@ -161,21 +193,33 @@ press s
 eventually "s sends the task" "Sent to claude: B" screen "$B"
 eventually "the agent gets it" "plan.md: B" rexc capture -s "$S" -b "$A" --unwrap
 
-E=$B
 B=$(open_block "{\"dir\":\"$T/home\"}")
 eventually "a block with no plan offers w" "ask claude for its plan" screen "$B"
 press w
 eventually "w asks the agent" "Asked claude to write its plan" screen "$B"
 eventually "the agent gets that too" "Write the plan we agreed on" rexc capture -s "$S" -b "$A" --unwrap
-B=$E
+}
 
-press q
-gone() { rexc block ls -s "$S" --json | jq --arg b "$B" '[.blocks[] | select(.block_id == $b)] | length'; }
-eventually "q closes the block" 0 gone
+part_toggle() {
+  TERM_ID=$(rexc block ls -s "$S" --json | jq -r '.blocks[].block_id' | head -1)
+  rexc do plan_pane -s "$S" -b "$TERM_ID" >/dev/null
+  labels() { rexc block ls -s "$S" --json | jq -c '[.blocks[] | select(.label == "plan") | .flavor]'; }
+  eventually "the action opens the block" '["com.brueshi.plan.checklist"]' labels
+  rexc do plan_pane -s "$S" -b "$TERM_ID" >/dev/null
+  eventually "the action closes it" '[]' labels
+}
 
-TERM_ID=$(rexc block ls -s "$S" --json | jq -r '.blocks[].block_id' | head -1)
-rexc do plan_pane -s "$S" -b "$TERM_ID" >/dev/null
-labels() { rexc block ls -s "$S" --json | jq -c '[.blocks[] | select(.label == "plan") | .flavor]'; }
-eventually "the action opens the block" '["com.brueshi.plan.checklist"]' labels
-rexc do plan_pane -s "$S" -b "$TERM_ID" >/dev/null
-eventually "the action closes it" '[]' labels
+go build -o "$ROOT/plan" ./cmd/plan
+pids=()
+for part in $PARTS; do
+  (run_part "$part") > "$ROOT/$part.out" 2>&1 &
+  pids+=($!)
+done
+failed=0 i=0
+for part in $PARTS; do
+  wait "${pids[$i]}" || failed=1
+  echo "== $part"
+  cat "$ROOT/$part.out"
+  i=$((i + 1))
+done
+exit $failed
