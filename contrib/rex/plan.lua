@@ -11,11 +11,15 @@
 --   key    key or sequence to bind, such as "cmd+j>l". Optional.
 --   bin    path to the plan binary. Found on its own when left out.
 --   ratio  share of the tab the existing panes keep. Default 0.65.
+--   block  true to use the native block in plan_block.lua, which must
+--          sit next to this file. Read only, and needs Rex Server 1.1.
+--          An older server ignores it and gets the pane.
 
 local M = {}
 
 local SHELL = "com.superlogical.terminal.shell"
 local TERMINAL = "com.superlogical.terminal"
+local BLOCK = "com.brueshi.plan.checklist"
 local LABEL = "plan"
 local DEFAULT_RATIO = 0.65
 
@@ -66,6 +70,17 @@ local function block_cwd(block_id)
   return nil
 end
 
+local function plan_layout(use_block, bin, dir)
+  if use_block then
+    return rex.layout.block{ flavor = BLOCK, label = LABEL, options = { dir = dir } }
+  end
+  return rex.layout.block{
+    flavor = SHELL,
+    label = LABEL,
+    options = { cwd = dir, command = { bin } },
+  }
+end
+
 local function window_root(window_id)
   local view, err = rex.session.view{}
   if err ~= nil then error(err, 0) end
@@ -85,6 +100,12 @@ end
 function M.setup(opts)
   opts = opts or {}
   local ratio = opts.ratio or DEFAULT_RATIO
+  local bin = opts.bin or find_bin()
+  -- Rex 1.0 has no rex.plugin.
+  local use_block = opts.block and rex.plugin ~= nil
+  if use_block then
+    rex.plugin{ name = "plan", module = "plan_block", settings = { bin = bin } }
+  end
 
   rex.action{
     name = "plan_pane",
@@ -121,14 +142,7 @@ function M.setup(opts)
         side = "after",
         ratio = ratio,
         focus = true,
-        layout = rex.layout.block{
-          flavor = SHELL,
-          label = LABEL,
-          options = {
-            cwd = block_cwd(ctx.block_id),
-            command = { opts.bin or find_bin() },
-          },
-        },
+        layout = plan_layout(use_block, bin, block_cwd(ctx.block_id)),
       }
       if serr ~= nil then error(serr, 0) end
       return { block_ids = result.block_ids }

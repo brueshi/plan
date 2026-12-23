@@ -75,6 +75,38 @@ agent:
    Without this, press `w` on the pane's waiting screen. That sends the
    same request to the agent.
 
+### Native block (experimental)
+
+Rex Server 1.1, now on the preview channel, can run `plan` as a block of
+its own instead of a program in a terminal. The block is read only for now.
+Use the pane to edit.
+
+1. Copy [`contrib/rex/plan_block.lua`](contrib/rex/plan_block.lua) next to
+   `plan.lua`.
+2. Add `block = true` to the setup line, then run `rex config reload`:
+
+   ```lua
+   require("plan").setup{ key = "cmd+shift+l", block = true }
+   ```
+
+An agent can read the plan from the block, with each task's state and the
+task under your cursor:
+
+```sh
+rex block call -b BLOCK current
+```
+
+Each block can show its own plan, so two agents in one session don't have
+to share one:
+
+```sh
+rex block new com.brueshi.plan.checklist '{"plan":"/path/to/design.md#rollout"}' --split right
+```
+
+Rex 1.0 ignores `block = true` and opens the pane. Rex has not documented
+its block API yet, so an update can break the block. To check it against
+your version, run `scripts/smoke-block.sh`.
+
 ## How a plan is found
 
 The pane follows the Rex session's active plan:
@@ -90,6 +122,7 @@ plan docs/design.md#rollout       # show the tasks under one heading
 plan use docs/design.md#rollout   # make it the session's active plan
 plan new "Auth refactor"          # start a scratch plan and make it active
 plan which                        # print the plan that plan would show
+plan json                         # print that plan and its tasks as JSON
 ```
 
 A heading matches by its text or by its GitHub anchor. Scratch plans and
