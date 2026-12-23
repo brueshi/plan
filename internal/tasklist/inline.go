@@ -249,7 +249,8 @@ func Lines(text string) [][]Span {
 			}
 			line := []Span{}
 			if l != "" {
-				line = append(line, Span{Text: l, Code: true})
+				// A tab has no fixed width once the line is indented.
+				line = append(line, Span{Text: strings.ReplaceAll(l, "\t", "    "), Code: true})
 			}
 			out = append(out, line)
 			continue

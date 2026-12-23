@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REX=${1:-rex}
-PARTS="show edit methods agent toggle"
+PARTS="show draw edit methods agent toggle"
 
 # A Unix socket path has a limit of about 100
 # bytes, so this can't use the long TMPDIR.
@@ -74,6 +74,7 @@ open_plan() {
   B=$(open_block "{\"plan\":\"$PLAN\"}")
 }
 screen() { rexc capture -s "$S" -b "$1"; }
+screen_vt() { rexc capture -s "$S" -b "$1" --format vt; }
 current() { rexc block call -s "$S" -b "$1" current; }
 press() { rexc send-key -s "$S" -b "$B" "$@"; }
 # type_text goes to an open prompt, or presses its characters as keys.
@@ -109,6 +110,25 @@ part_show() {
   eventually "says when there is no plan" "No plan for this session" screen "$B"
   eventually "current says so too" '"found":false' current "$B"
   eventually "shows an error" "no such file" screen "$P"
+}
+
+part_draw() {
+  open_plan '# The `auth` plan\n\nBranch **main**, wrapped\nby hand.\n\n- [ ] Run `go test` and read [the docs](https://a.b/c) for **every single thing** it says\n  one\n\n  two\n\n  three **bold**\n- [ ] Plain\n'
+  eventually "the title is the heading" "The auth plan  " screen "$B"
+  eventually "it is the block's title too" "The auth plan 0/2" rexc block call -s "$S" -b "$B" title
+  eventually "markers are not drawn" "▸ [ ] Run go test and read the docs for every single thing" screen "$B"
+  eventually "wrapped text lines up" $'\n      it says' screen "$B"
+  eventually "code has a color" $'38;5;6mgo test' screen_vt "$B"
+  eventually "links open" 'https://a.b/c' screen_vt "$B"
+  eventually "the detail area shows notes" $'─ Notes ─' screen "$B"
+  eventually "it says how much is cut off" "… 3 more lines" screen "$B"
+  eventually "agents get the notes as written" '"notes":"one\n\ntwo\n\nthree **bold**"' current "$B"
+  press j
+  eventually "a task without notes shows the plan's intro" $'─ About ' screen "$B"
+  eventually "the intro is one paragraph" "Branch main, wrapped by hand." screen "$B"
+  rexc block call -s "$S" -b "$B" resize '{"columns":60,"rows":8}' >/dev/null
+  lacks() { [[ $(screen "$B") == *"$1"* ]] || echo gone; }
+  eventually "a short block has no detail area" gone lacks "About"
 }
 
 part_edit() {

@@ -14,6 +14,7 @@ local POLL_SECONDS = 1
 local EXEC_TIMEOUT = 5
 local BAR = 10
 local MIN_BAR_WIDTH = 30
+local MIN_DETAIL_HEIGHT = 9 -- a shorter block shows only tasks
 local MARK = { todo = "[ ]", in_progress = "[~]", done = "[x]" }
 
 -- Named colors follow the terminal's theme.
@@ -23,13 +24,12 @@ local dim = style{ dim = true }
 local red = style{ fg = "red" }
 local green = style{ fg = "green" }
 local cursor = style{ fg = "blue", bold = true }
+-- How each state changes the text it is drawn in.
 local TEXT = {
-  todo = { style{}, bold },
-  in_progress = { style{ fg = "yellow" }, style{ fg = "yellow", bold = true } },
-  done = {
-    style{ dim = true, strikethrough = true },
-    style{ dim = true, strikethrough = true, bold = true },
-  },
+  todo = {},
+  in_progress = { fg = "yellow" },
+  done = { dim = true, strikethrough = true },
+  note = {},
 }
 local MARK_STYLE = { todo = style{}, in_progress = style{ fg = "yellow" }, done = dim }
 
@@ -226,20 +226,26 @@ end
 Plan.methods = {
   current = {
     description = "The plan this block shows: path, progress, and every task"
-      .. " with its state (todo, in_progress, done) and depth. selected is"
+      .. " with its state (todo, in_progress, done), depth, and notes. selected is"
       .. " the task under the person's cursor. found is false when there is"
       .. " no plan.",
     run = function(self)
       local p = plan_now(self)
       if not p then return { found = false } end
-      local task = p.tasks[self.state.sel]
+      local tasks = {}
+      for i, t in ipairs(p.tasks) do
+        -- The parsed text is only for drawing.
+        tasks[i] = { text = t.text, state = t.state, depth = t.depth, notes = t.notes }
+      end
+      local task = tasks[self.state.sel]
       return {
         found = true,
         path = p.path,
         section = p.section,
+        title = p.title,
         done = p.done,
         total = p.total,
-        tasks = rex.json.array(p.tasks),
+        tasks = rex.json.array(tasks),
         selected = task and task.text,
       }
     end,
@@ -357,6 +363,51 @@ on_key("q", function(self) self:close() end)
 -- These only answer the delete question.
 for _, name in ipairs({ "y", "n", "esc" }) do on_key(name, function() end) end
 
+-- Styles are made once, by what they combine.
+local span_styles = {}
+local function span_style(state, selected, span)
+  local key = table.concat({
+    state, selected and "s" or "", span.bold and "b" or "", span.code and "c" or "", span.link or "",
+  }, "|")
+  if not span_styles[key] then
+    local s = {}
+    for k, v in pairs(TEXT[state]) do s[k] = v end
+    if selected or span.bold then s.bold = true end
+    if span.code then s.fg = "cyan" end
+    if span.link then s.underline, s.link = true, span.link end
+    span_styles[key] = style(s)
+  end
+  return span_styles[key]
+end
+
+-- Wraps spans to width. Each line is a list of { text, span }.
+local function wrap_spans(spans, width)
+  local plain, ends = "", { [0] = 0 }
+  for i, span in ipairs(spans) do
+    plain = plain .. span.text
+    ends[i] = #plain
+  end
+  local lines, at = {}, 1
+  for _, text in ipairs(rex.text.wrap(plain, width)) do
+    -- wrap drops nothing but the spaces it breaks at.
+    local from = plain:find(text, at, true) or at
+    local to = from + #text - 1
+    local line = {}
+    for i, span in ipairs(spans) do
+      local a, b = math.max(from, ends[i - 1] + 1), math.min(to, ends[i])
+      if a <= b then line[#line + 1] = { plain:sub(a, b), span } end
+    end
+    lines[#lines + 1], at = line, to + 1
+  end
+  return lines
+end
+
+local function print_spans(frame, x, y, line, state, selected)
+  for _, part in ipairs(line) do
+    x = frame:print(x, y, span_style(state, selected, part[2])(part[1]))
+  end
+end
+
 -- One entry per screen line. Long tasks wrap under
 -- their text, not under their marker.
 local function layout(tasks, sel, width)
@@ -365,9 +416,9 @@ local function layout(tasks, sel, width)
     local lead = 2 + 2 * task.depth
     local room = math.max(width - lead - 4, 1)
     if i == sel then first = #lines + 1 end
-    for n, text in ipairs(rex.text.wrap(task.text, room)) do
+    for n, line in ipairs(wrap_spans(task.spans or { { text = task.text } }, room)) do
       lines[#lines + 1] = {
-        task = task, text = text, lead = lead,
+        task = task, line = line, lead = lead,
         head = n == 1, selected = i == sel,
       }
     end
@@ -392,7 +443,7 @@ local function draw_tasks(self, frame)
       if l.selected then frame:print(1, y, cursor("▸")) end
       frame:print(l.lead + 1, y, MARK_STYLE[state](MARK[state]))
     end
-    frame:print(l.lead + 5, y, TEXT[state][l.selected and 2 or 1](l.text))
+    print_spans(frame, l.lead + 5, y, l.line, state, l.selected)
   end
 end
 
@@ -406,6 +457,31 @@ local function draw_header(plan, frame)
   frame:print(1, 1, bold(rex.text.truncate(plan.title, room)))
   frame:print_right(1, progress)
   frame:print(1, 2, dim(string.rep("─", frame.width)))
+end
+
+-- The cursor's notes, else the paragraph that opens the plan.
+-- Returns its label and wrapped lines, at most max of them.
+local function detail(self, width, max)
+  local plan = self.state.plan
+  local task = plan.tasks[self.state.sel]
+  local label, source = "Notes", task and task.note_lines
+  if not source then label, source = "About", plan.intro end
+  if not source then return nil end
+  local lines = {}
+  for _, spans in ipairs(source) do
+    for _, line in ipairs(wrap_spans(spans, width)) do lines[#lines + 1] = line end
+  end
+  if #lines > max then
+    local more = #lines - max + 1
+    for i = #lines, max, -1 do lines[i] = nil end
+    lines[max] = { { string.format("… %d more lines", more), {} } }
+  end
+  return label, lines
+end
+
+local function draw_detail(frame, label, lines)
+  frame:print(1, 1, dim("─ " .. label .. " " .. string.rep("─", frame.width - #label - 3)))
+  for y, line in ipairs(lines) do print_spans(frame, 1, y + 1, line, "note", false) end
 end
 
 local function draw_footer(self, frame)
@@ -447,6 +523,14 @@ function Plan:draw(screen)
   end
   local head, list = body:cut_top(2)
   draw_header(plan, head)
+  if screen.height >= MIN_DETAIL_HEIGHT then
+    local label, lines = detail(self, screen.width, math.floor(screen.height / 3) - 1)
+    if label then
+      local below
+      list, below = list:cut_bottom(#lines + 1)
+      draw_detail(below, label, lines)
+    end
+  end
   if #plan.tasks == 0 then
     list:print(3, 1, dim("No tasks yet. Press a to add one."))
   else

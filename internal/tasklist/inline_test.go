@@ -62,7 +62,7 @@ func FuzzInline(f *testing.F) {
 
 func TestLines(t *testing.T) {
 	text := "wrapped\nby hand\n\n\n- item **one**\n  goes on\n- two\nfirst  \nsecond\\\nthird\n" +
-		"```sh\n  go **test**\n\n```\n\n"
+		"```sh\n\tgo **test**\n\n```\n\n"
 	want := [][]Span{
 		{{Text: "wrapped by hand"}},
 		{},
@@ -70,7 +70,7 @@ func TestLines(t *testing.T) {
 		{{Text: "- two first"}},
 		{{Text: "second"}},
 		{{Text: "third"}},
-		{{Text: "  go **test**", Code: true}},
+		{{Text: "    go **test**", Code: true}},
 	}
 	if got := Lines(text); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got  %+v\nwant %+v", got, want)
