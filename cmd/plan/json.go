@@ -44,8 +44,6 @@ type taskJSON struct {
 	File *files.Ref `json:"file,omitempty"`
 }
 
-type span = tasklist.Span
-
 // writeJSON prints the plan that args name. It prints null when there
 // is no plan: a program that polls needs to tell that from a failure.
 func writeJSON(w io.Writer, session string, args []string) error {
@@ -81,13 +79,14 @@ func newPlanJSON(t active.Target, doc *tasklist.Document) (planJSON, error) {
 		Path:    path,
 		Section: sec.Heading,
 		Title:   title(doc, sec, path),
-		Intro:   tasklist.Lines(doc.Intro(sec)),
 		Tasks:   []taskJSON{},
 	}
 	bases, err := fileBases(path)
 	if err != nil {
 		return planJSON{}, err
 	}
+	links := linker{bases: bases, named: map[string][]string{}}
+	out.Intro = links.lines(doc.Intro(sec))
 	out.Done, out.Total = doc.Progress(sec)
 	for _, it := range doc.Items(sec) {
 		task := taskJSON{
@@ -95,14 +94,21 @@ func newPlanJSON(t active.Target, doc *tasklist.Document) (planJSON, error) {
 			State:     stateName(it.State),
 			Depth:     it.Depth,
 			Notes:     doc.Notes(it),
-			Spans:     tasklist.Inline(it.Text),
-			NoteLines: tasklist.Lines(doc.Notes(it)),
-			File:      files.First(it.Text+"\n"+doc.Notes(it), bases),
+			Spans:     links.spans(tasklist.Inline(it.Text)),
+			NoteLines: links.lines(doc.Notes(it)),
 		}
-		if len(task.Spans) == 1 && task.Spans[0] == (span{Text: it.Text}) {
+		task.File = firstFile(append([][]span{task.Spans}, task.NoteLines...))
+		if len(task.Spans) == 1 && task.Spans[0] == (span{Span: tasklist.Span{Text: it.Text}}) {
 			task.Spans = nil
 		}
 		out.Tasks = append(out.Tasks, task)
+	}
+
+	// A short name needs every file that the plan names.
+	links.shorten(out.Intro)
+	for _, task := range out.Tasks {
+		links.shorten([][]span{task.Spans})
+		links.shorten(task.NoteLines)
 	}
 	return out, nil
 }
@@ -132,14 +138,14 @@ func fileBases(planPath string) ([]string, error) {
 	return []string{files.Root(cwd), cwd, files.Root(dir), dir}, nil
 }
 
-// findFiles prints the files that query matches. The Rex block sends it
-// what follows an @. Like edit, it is not in the usage text.
-func findFiles(ctx context.Context, w io.Writer, query string) error {
+// listFiles prints the files that a task can name. The Rex block lists
+// them after an @. Like edit, it is not in the usage text.
+func listFiles(ctx context.Context, w io.Writer) error {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	found, err := files.Find(ctx, cwd, query)
+	found, err := files.List(ctx, cwd)
 	if err != nil {
 		return err
 	}

@@ -1,9 +1,10 @@
-// Package files finds the files that a plan names: by a part of a
-// name while someone types, and by path in text already written.
+// Package files lists the files that a plan can name, and finds the
+// ones that its text does.
 package files
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,8 +21,8 @@ import (
 )
 
 const (
-	maxFound = 50 // more than anyone reads in a list
-	maxGit   = 8  // git processes at a time
+	maxFiles = 50000
+	maxGit   = 8 // git processes at a time
 )
 
 // Root returns the repo that holds dir, or "" outside one. It runs no
@@ -44,17 +45,14 @@ func Root(dir string) string {
 	}
 }
 
-// Find lists the files in dir's repo whose path contains query, best
-// match first, relative to the repo. In a folder of repos it searches
-// each of them, relative to the folder. A :LINE at the end of query is
-// not searched for, and comes back at the end of every path.
-func Find(ctx context.Context, dir, query string) ([]string, error) {
-	query, line := cutLine(query)
+// List returns the files in dir's repo, relative to the repo, shortest
+// path first. In a folder of repos it lists each of them, relative to the
+// folder. It leaves out files that git ignores.
+func List(ctx context.Context, dir string) ([]string, error) {
 	base, repos, err := reposFor(dir)
 	if err != nil {
 		return nil, err
 	}
-
 	lists := make([][]string, len(repos))
 	errs := make([]error, len(repos))
 	slots := make(chan struct{}, maxGit)
@@ -68,48 +66,15 @@ func Find(ctx context.Context, dir, query string) ([]string, error) {
 	}
 	wg.Wait()
 
-	q := strings.ToLower(query)
-	type match struct {
-		path string
-		rank int
-	}
-	var found []match
-	for _, l := range lists {
-		for _, p := range l {
-			if r := rank(strings.ToLower(p), q); r >= 0 {
-				found = append(found, match{p, r})
-			}
-		}
-	}
+	all := slices.Concat(lists...)
 	// One broken repo in a folder of them hides nothing else.
-	if len(found) == 0 {
-		if err := errors.Join(errs...); err != nil {
-			return nil, err
-		}
+	if len(all) == 0 {
+		return []string{}, errors.Join(errs...)
 	}
-	sort.Slice(found, func(i, j int) bool {
-		a, b := found[i], found[j]
-		if a.rank != b.rank {
-			return a.rank < b.rank
-		}
-		if len(a.path) != len(b.path) {
-			return len(a.path) < len(b.path)
-		}
-		return a.path < b.path
+	slices.SortFunc(all, func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b))
 	})
-
-	out := []string{}
-	for _, m := range found {
-		// git still lists a file that was deleted but not committed.
-		if len(out) == maxFound || !isFile(filepath.Join(base, m.path)) {
-			continue
-		}
-		if line > 0 {
-			m.path += ":" + strconv.Itoa(line)
-		}
-		out = append(out, m.path)
-	}
-	return out, nil
+	return all[:min(len(all), maxFiles)], nil
 }
 
 // reposFor returns the repos to search, as paths under base.
@@ -149,27 +114,12 @@ func list(ctx context.Context, base, repo string) ([]string, error) {
 	}
 	var paths []string
 	for p := range strings.SplitSeq(string(out), "\x00") {
-		if p != "" {
+		// git still lists a file that was deleted but not committed.
+		if p != "" && isFile(filepath.Join(base, repo, p)) {
 			paths = append(paths, path.Join(repo, p))
 		}
 	}
 	return paths, nil
-}
-
-// rank is lower for a better match, and -1 for none.
-func rank(p, query string) int {
-	base := path.Base(p)
-	switch {
-	case base == query, p == query, strings.HasSuffix(p, "/"+query):
-		return 0
-	case strings.HasPrefix(base, query):
-		return 1
-	case strings.Contains(base, query):
-		return 2
-	case strings.Contains(p, query):
-		return 3
-	}
-	return -1
 }
 
 // Ref is a file that text names.
@@ -179,63 +129,103 @@ type Ref struct {
 	Dir  string `json:"dir"` // its repo, or its folder outside one
 }
 
-// First returns the first file that text names, or nil. A relative
-// path is tried under each base in turn. Only files that exist count,
-// so a word with a dot or a slash in it is not mistaken for one.
-func First(text string, bases []string) *Ref {
-	for _, c := range candidates(text) {
-		p, line := cutLine(c)
-		if !strings.ContainsAny(p, "./") && line == 0 {
-			continue
-		}
-		if rest, ok := strings.CutPrefix(p, "~/"); ok {
-			if home, err := os.UserHomeDir(); err == nil {
-				p = filepath.Join(home, rest)
-			}
-		}
-		tries := []string{p}
-		if !filepath.IsAbs(p) {
-			tries = tries[:0]
-			for _, b := range bases {
-				if b != "" {
-					tries = append(tries, filepath.Join(b, p))
-				}
-			}
-		}
-		for _, t := range tries {
-			if !isFile(t) {
-				continue
-			}
-			dir := Root(filepath.Dir(t))
-			if dir == "" {
-				dir = filepath.Dir(t)
-			}
-			return &Ref{Path: t, Line: line, Dir: dir}
-		}
-	}
-	return nil
+// Found is a file named in text, and where in the text.
+type Found struct {
+	Ref        *Ref
+	Start, End int
 }
 
-// candidates are the parts of text that could be a path, in order.
-func candidates(text string) []string {
-	var out []string
-	for i, part := range strings.Split(text, "`") {
-		// Between backticks, a path can have spaces.
-		if i%2 == 1 {
-			out = append(out, part)
+// Scan finds the files that text names, in order. A relative path is
+// tried under each base in turn. Only files that exist count, so a word
+// with a dot or a slash in it is not mistaken for one. With whole, text
+// can also be one path with spaces in it.
+func Scan(text string, whole bool, bases []string) []Found {
+	if whole {
+		if ref := Resolve(text, bases); ref != nil {
+			return []Found{{ref, 0, len(text)}}
 		}
-		for _, word := range strings.FieldsFunc(part, unicode.IsSpace) {
-			// Whole first: app/[id]/page.tsx is one path. Then in
-			// pieces, for [a link](docs/a.md).
-			out = append(out, strings.Trim(word, "\"'(<>),.;:!?"))
-			for _, piece := range strings.FieldsFunc(word, func(r rune) bool {
-				return strings.ContainsRune("()[]<>\"',;|*", r)
-			}) {
-				out = append(out, strings.TrimRight(piece, ".:!?"))
+	}
+	var out []Found
+	find := func(start, end int) bool {
+		ref := Resolve(text[start:end], bases)
+		if ref != nil {
+			out = append(out, Found{ref, start, end})
+		}
+		return ref != nil
+	}
+	eachField(text, 0, unicode.IsSpace, func(start, end int) {
+		// Whole first: app/[id]/page.tsx is one path. Then in pieces,
+		// for [view.go] or a.go,b.go.
+		if find(trim(text, start, end)) {
+			return
+		}
+		eachField(text[start:end], start, func(r rune) bool {
+			return strings.ContainsRune("()[]<>\"',;|*`", r)
+		}, func(start, end int) {
+			find(trim(text, start, end))
+		})
+	})
+	return out
+}
+
+// eachField calls fn with the bounds of each run of text without a
+// separator, moved by offset.
+func eachField(text string, offset int, sep func(rune) bool, fn func(start, end int)) {
+	start := -1
+	for i, r := range text {
+		switch {
+		case !sep(r) && start < 0:
+			start = i
+		case sep(r) && start >= 0:
+			fn(offset+start, offset+i)
+			start = -1
+		}
+	}
+	if start >= 0 {
+		fn(offset+start, offset+len(text))
+	}
+}
+
+// trim leaves out the punctuation of the sentence around a path.
+func trim(text string, start, end int) (int, int) {
+	word := strings.TrimRight(text[start:end], "\"')>,.;:!?")
+	end = start + len(word)
+	return end - len(strings.TrimLeft(word, "\"'(<")), end
+}
+
+// Resolve returns the file that p, with or without a line, names, or nil.
+func Resolve(p string, bases []string) *Ref {
+	p, line := cutLine(p)
+	// A bare word such as LICENSE is too likely to be only a word.
+	if !strings.ContainsAny(p, "./") && line == 0 {
+		return nil
+	}
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			p = filepath.Join(home, rest)
+		}
+	}
+	tries := []string{p}
+	if !filepath.IsAbs(p) {
+		tries = tries[:0]
+		for _, b := range bases {
+			if b != "" {
+				tries = append(tries, filepath.Join(b, p))
 			}
 		}
 	}
-	return out
+	for _, t := range tries {
+		if !isFile(t) {
+			continue
+		}
+		t = filepath.Clean(t)
+		dir := Root(filepath.Dir(t))
+		if dir == "" {
+			dir = filepath.Dir(t)
+		}
+		return &Ref{Path: t, Line: line, Dir: dir}
+	}
+	return nil
 }
 
 var lineRe = regexp.MustCompile(`^(.+?):([0-9]{1,9})(?:[:-][0-9]+)?$`)

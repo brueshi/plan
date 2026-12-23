@@ -15,6 +15,10 @@ local EXEC_TIMEOUT = 5
 local BAR = 10
 local MIN_BAR_WIDTH = 30
 local MIN_DETAIL_HEIGHT = 9 -- a shorter block shows only tasks
+local LIST_ROWS = 8         -- of the list of files
+local LIST_MAX = 50         -- more than anyone reads
+local LIST_SECONDS = 60     -- until the files are read again
+local PROMPT_ROWS = 5
 local MARK = { todo = "[ ]", in_progress = "[~]", done = "[x]" }
 
 -- Named colors follow the terminal's theme.
@@ -24,6 +28,7 @@ local dim = style{ dim = true }
 local red = style{ fg = "red" }
 local green = style{ fg = "green" }
 local cursor = style{ fg = "blue", bold = true }
+local caret = style{ reverse = true }
 -- How each state changes the text it is drawn in.
 local TEXT = {
   todo = {},
@@ -246,6 +251,7 @@ local function edit(self, ref, change)
 end
 
 -- An edit by the person: the cursor goes to the task it touched.
+-- Returns the error, if there is one.
 local function edit_here(self, ref, change)
   local plan, err = edit(self, ref, change)
   if err then
@@ -254,6 +260,7 @@ local function edit_here(self, ref, change)
     self.state.sel = plan.focus + 1
     reveal_cursor(self)
   end
+  return err
 end
 
 -- What else goes when the cursor's task is deleted, if anything.
@@ -384,87 +391,54 @@ Plan.methods = {
   },
 }
 
--- Files -------------------------------------------------------------------
-
--- The first @name in text from a position on: where it starts and ends,
--- and the name. An @ inside a word, as in an email address, is not one.
-local function find_mention(text, from)
-  while true do
-    local at, stop, name = text:find("@([^%s`]+)", from)
-    if not at then return nil end
-    name = name:gsub("[%.,;:!%?%)]+$", "")
-    if name ~= "" and (at == 1 or text:sub(at - 1, at - 1):find("[%s%(`]")) then
-      return at, at + #name, name
-    end
-    from = stop + 1
-  end
-end
-
-local ask
-
--- Opens a list of files for each @name in turn, then hands the text to
--- prompt.done. A name that no file matches stays as it was typed.
-local function pick_files(self, prompt, text, from, missing)
-  local at, stop, name = find_mention(text, from)
-  local found, err
-  if at then found, err = run_plan(self, "files", name) end
-  if not found then
-    prompt.done(text)
-    local note = err and red(first_line(err)) or missing and dim("No file matches @" .. missing)
-    self.cache.message = self.cache.message or note
-    return
-  end
-  if #found.files == 0 then
-    return pick_files(self, prompt, text, stop + 1, missing or name)
-  end
-  self.cache.pick = {
-    name = name, files = found.files, sel = 1, top = 1,
-    choose = function(path)
-      -- plan finds a path with spaces only between backticks.
-      if path:find("%s") then path = "`" .. path .. "`" end
-      pick_files(self, prompt, text:sub(1, at - 1) .. path .. text:sub(stop + 1), at + #path, missing)
-    end,
-    cancel = function() ask(self, prompt, text) end,
-  }
-end
-
--- Asks for a task's text. prompt.done gets it, unless it is empty
--- or the same as prompt.was.
-function ask(self, prompt, text)
-  text = self:input{ title = prompt.title, text = text }
-  if text and text ~= "" and text ~= prompt.was then pick_files(self, prompt, text, 1) end
-end
-
--- The keys while the list is open.
-local function pick_key(self, name)
-  local pick = self.cache.pick
-  local step = ({
-    j = 1, down = 1, k = -1, up = -1, g = -math.huge, ["shift+g"] = math.huge,
-  })[name]
-  if step then
-    pick.sel = math.max(1, math.min(pick.sel + step, #pick.files))
-  elseif name == "enter" then
-    self.cache.pick = nil
-    pick.choose(pick.files[pick.sel])
-  elseif name == "esc" or name == "q" then
-    self.cache.pick = nil
-    pick.cancel()
-  end
-end
+-- Opening files -----------------------------------------------------------
 
 local SHELL = "com.superlogical.terminal.shell"
 local POSIX = { sh = true, bash = true, dash = true, ksh = true, zsh = true }
 
--- An interactive shell has the PATH that Neovim and its
--- language servers get in any other pane.
+-- What the editor setting can name. A terminal editor gets a split. The
+-- rest are Mac apps, each run by the command-line tool inside it.
+local EDITORS = {
+  nvim = { "nvim", "+{line}", "--", "{file}", split = true },
+  vim = { "vim", "+{line}", "--", "{file}", split = true },
+  hx = { "hx", "{file}:{line}", split = true },
+  code = {
+    "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code",
+    "--goto", "{file}:{line}",
+  },
+  cursor = {
+    "/Applications/Cursor.app/Contents/Resources/app/bin/cursor",
+    "--goto", "{file}:{line}",
+  },
+  zed = { "/Applications/Zed.app/Contents/MacOS/cli", "{file}:{line}" },
+  xcode = { "/usr/bin/xed", "--line", "{line}", "{file}" },
+}
+
+-- The command that opens file, and whether it runs in a split.
 local function editor_command(file)
-  local command = { "nvim" }
-  if file.line then command[2] = string.format("+%d", file.line) end
-  command[#command + 1] = "--"
-  command[#command + 1] = file.path
+  local editor = rex.settings.editor or "nvim"
+  if type(editor) == "string" then
+    if not EDITORS[editor] then
+      return nil, 'no editor "' .. editor .. '": see editor in plan.lua'
+    end
+    editor = EDITORS[editor]
+  end
+  local fields = { file = file.path, line = string.format("%d", file.line or 1) }
+  local command = {}
+  for _, arg in ipairs(editor) do
+    -- Without a line, Vim can go back to where it last was.
+    if file.line or arg ~= "+{line}" then
+      command[#command + 1] = (arg:gsub("{(%w+)}", fields))
+    end
+  end
+  if not editor.split then return command, false end
+  -- An interactive shell has the PATH that the editor and its
+  -- language servers get in any other pane.
   local shell = os.getenv("SHELL") or "/bin/sh"
-  if not POSIX[shell:match("[^/]*$")] then return command end
-  return { shell, "-i", "-c", 'exec nvim "$@"', unpack(command) }
+  if POSIX[shell:match("[^/]*$")] then
+    command = { shell, "-i", "-c", 'exec "$0" "$@"', unpack(command) }
+  end
+  return command, true
 end
 
 -- What is on the other side of this block's split.
@@ -479,58 +453,323 @@ local function neighbor(node, id)
   return neighbor(s.before, id) or neighbor(s.after, id)
 end
 
--- Opens the task's file below the panes beside the plan. That keeps
--- the plan's width, and the agent's, so its output does not wrap again.
-local function open_file(self)
-  local file = self.state.plan.tasks[self.state.sel].file
-  if not file then
-    self.cache.message = dim("This task names no file. Add one with @ in e or a.")
-    return
-  end
+-- Runs command below the panes beside the plan. That keeps the plan's
+-- width, and the agent's, so its output does not wrap again.
+local function open_split(self, command, dir)
   local session = rex.block(self.id).session_id
   local view, err = rex.session.view{ session_id = session }
+  if not view then return err end
   local beside
-  for _, w in ipairs(view and view.windows or {}) do
+  for _, w in ipairs(view.windows or {}) do
     for _, layer in ipairs(w.layers or {}) do
       beside = beside or (layer.layout and neighbor(layer.layout, self.id))
     end
   end
-  if view then
-    _, err = rex.session.new_split{
-      session_id = session,
-      anchor_id = beside or self.id,
-      direction = beside and "vertical" or "horizontal",
-      side = "after",
-      focus = true,
-      layout = rex.layout.block{
-        flavor = SHELL,
-        options = { cwd = file.dir, command = editor_command(file) },
-      },
-    }
+  _, err = rex.session.new_split{
+    session_id = session,
+    anchor_id = beside or self.id,
+    direction = beside and "vertical" or "horizontal",
+    side = "after",
+    focus = true,
+    layout = rex.layout.block{ flavor = SHELL, options = { cwd = dir, command = command } },
+  }
+  return err
+end
+
+local function open_file(self, file)
+  local command, split = editor_command(file)
+  local err
+  if not command then
+    err = split
+  elseif split then
+    err = open_split(self, command, file.dir)
+  else
+    local r, why = rex.exec(command, { cwd = file.dir, timeout = EXEC_TIMEOUT })
+    if not r then err = why elseif not r.ok then err = r.stderr end
   end
   if err then self.cache.message = red("cannot open the file: " .. first_line(tostring(err))) end
 end
 
+-- Runs for a click. draw leaves the place of each file in hits.
+local function click(self, ev)
+  local c = self.cache
+  if ev.kind ~= "press" or ev.button ~= "left" or c.input or c.doomed then return end
+  for _, hit in ipairs(c.hits or {}) do
+    if ev.y == hit.y and hit.x <= ev.x and ev.x < hit.stop then
+      c.message = nil
+      open_file(self, hit.file)
+      self:redraw()
+      return
+    end
+  end
+end
+
+-- Listing files -----------------------------------------------------------
+
+-- Reads the files that a task can name. Matching them here, not in
+-- plan, keeps the list as fast as typing: a command holds up the keys.
+local function load_files(self)
+  local files = self.cache.files
+  if files and os.time() - files.at < LIST_SECONDS then return files end
+  local found, err = run_plan(self, "files")
+  if err then return nil, err end
+  files = { at = os.time(), paths = found.files, lower = {}, name = {} }
+  for i, path in ipairs(files.paths) do
+    local lower = path:lower()
+    files.lower[i] = lower
+    files.name[i] = lower:match(".*/()") or 1
+  end
+  self.cache.files = files
+  return files
+end
+
+-- Whether path has each part of a query such as plan/view, in order.
+local function has_parts(path, parts)
+  local from = 1
+  for _, part in ipairs(parts) do
+    local _, stop = path:find(part, from, true)
+    if not stop then return false end
+    from = stop + 1
+  end
+  return true
+end
+
+-- The best matches first: the whole name, its start, inside it, then
+-- anywhere in the path. files is in order of length, and that stays.
+local function match_files(files, query)
+  query = query:lower()
+  local ranks, parts = { {}, {}, {}, {} }, {}
+  for part in query:gmatch("[^/]+") do parts[#parts + 1] = part end
+  for i, path in ipairs(files.lower) do
+    local name, rank = files.name[i], nil
+    if path:find(query, 1, true) then
+      if path:sub(-#query) == query and (#path == #query or path:sub(-#query - 1, -#query - 1) == "/") then
+        rank = 1
+      elseif path:sub(name, name + #query - 1) == query then
+        rank = 2
+      else
+        rank = path:find(query, name, true) and 3 or 4
+      end
+    elseif #parts > 1 and has_parts(path, parts) then
+      rank = 4
+    end
+    if rank and #ranks[rank] < LIST_MAX then table.insert(ranks[rank], files.paths[i]) end
+  end
+  local out = {}
+  for _, found in ipairs(ranks) do
+    for _, path in ipairs(found) do
+      if #out < LIST_MAX then out[#out + 1] = path end
+    end
+  end
+  return out
+end
+
+-- The prompt --------------------------------------------------------------
+
+-- Rex's own prompt gives its text only when it is done, so nothing could
+-- be listed on the way. This one gets each key, as every key is bound.
+-- Rex binds no key outside ASCII, so other characters have to be pasted.
+
+local function chars_of(text)
+  local out = {}
+  for c in text:gmatch("[%z\1-\127\194-\244][\128-\191]*") do out[#out + 1] = c end
+  return out
+end
+
+local function is_space(c) return c == nil or c:find("^%s") ~= nil end
+
+-- The @name that the caret is in or after: its first and last
+-- character, and what is typed of it. An @ inside a word, as in an
+-- email address, does not start one.
+local function mention(input)
+  local chars, at = input.chars, input.pos
+  while at > 0 and not is_space(chars[at]) do
+    local before = chars[at - 1]
+    if chars[at] == "@" and (is_space(before) or before == "(" or before == "`") then
+      local stop = input.pos
+      while not is_space(chars[stop + 1]) do stop = stop + 1 end
+      return at, stop, table.concat(chars, "", at + 1, input.pos)
+    end
+    at = at - 1
+  end
+  return nil
+end
+
+local function update_list(self)
+  local input = self.cache.input
+  local at, stop, name = mention(input)
+  input.list, input.note = nil, nil
+  if not at then input.dismissed = nil end
+  if not at or at == input.dismissed then return end
+  local files, err = load_files(self)
+  if err then
+    input.note = first_line(err)
+    return
+  end
+  -- A line at the end is not part of the name.
+  local query, line = name:match("^(.-)(:%d*)$")
+  local found = match_files(files, query or name)
+  if #found > 0 then
+    input.list = {
+      at = at, stop = stop, files = found, sel = 1, top = 1,
+      line = line ~= ":" and line or "",
+    }
+  end
+end
+
+local function open_prompt(self, prompt)
+  local chars = chars_of(prompt.text or "")
+  self.cache.input = {
+    title = prompt.title, was = prompt.text, done = prompt.done, chars = chars, pos = #chars,
+  }
+end
+
+-- Puts text in place of the characters from first to last.
+local function replace_chars(input, first, last, text)
+  local out, new = {}, chars_of(text)
+  for i = 1, first - 1 do out[#out + 1] = input.chars[i] end
+  for _, c in ipairs(new) do out[#out + 1] = c end
+  for i = last + 1, #input.chars do out[#out + 1] = input.chars[i] end
+  input.chars, input.pos = out, first - 1 + #new
+end
+
+local function insert_text(self, text)
+  local input = self.cache.input
+  replace_chars(input, input.pos + 1, input.pos, text)
+  update_list(self)
+end
+
+local function pick_file(input)
+  local list = input.list
+  local path = list.files[list.sel] .. list.line
+  -- plan finds a path with spaces only between backticks.
+  if path:find("%s") then path = "`" .. path .. "`" end
+  replace_chars(input, list.at, list.stop, path)
+  input.list = nil
+end
+
+local function submit(self)
+  local input = self.cache.input
+  local text = table.concat(input.chars)
+  if text:find("%S") and text ~= input.was then
+    local err = input.done(text)
+    if err then
+      -- Keep what was typed.
+      input.note = first_line(err)
+      return
+    end
+  end
+  self.cache.input = nil
+end
+
+local function word_left(input)
+  local i = input.pos
+  while i > 0 and is_space(input.chars[i]) do i = i - 1 end
+  while i > 0 and not is_space(input.chars[i]) do i = i - 1 end
+  return i
+end
+
+local function word_right(input)
+  local i, n = input.pos, #input.chars
+  while i < n and is_space(input.chars[i + 1]) do i = i + 1 end
+  while i < n and not is_space(input.chars[i + 1]) do i = i + 1 end
+  return i
+end
+
+-- Each returns where the caret goes.
+local MOVE = {
+  left = function(input) return math.max(input.pos - 1, 0) end,
+  right = function(input) return math.min(input.pos + 1, #input.chars) end,
+  home = function() return 0 end,
+  ["end"] = function(input) return #input.chars end,
+  ["alt+left"] = word_left,
+  ["alt+right"] = word_right,
+}
+MOVE["ctrl+a"], MOVE["ctrl+e"] = MOVE.home, MOVE["end"]
+MOVE["ctrl+b"], MOVE["ctrl+f"] = MOVE.left, MOVE.right
+MOVE["alt+b"], MOVE["alt+f"] = word_left, word_right
+
+-- Each deletes from the caret to where that motion goes.
+local DELETE = {
+  backspace = MOVE.left, ["shift+backspace"] = MOVE.left, delete = MOVE.right,
+  ["alt+backspace"] = word_left, ["ctrl+w"] = word_left,
+  ["ctrl+u"] = MOVE.home, ["ctrl+k"] = MOVE["end"],
+}
+local LIST_STEP = { up = -1, down = 1, ["ctrl+p"] = -1, ["ctrl+n"] = 1 }
+
+-- A key while the prompt is open. char is what it types, if anything.
+local function prompt_key(self, name, char)
+  local input = self.cache.input
+  local list = input.list
+  if char then
+    insert_text(self, char)
+  elseif MOVE[name] then
+    input.pos = MOVE[name](input)
+    update_list(self)
+  elseif DELETE[name] then
+    local to = DELETE[name](input)
+    replace_chars(input, math.min(to, input.pos) + 1, math.max(to, input.pos), "")
+    update_list(self)
+  elseif list and LIST_STEP[name] then
+    list.sel = math.max(1, math.min(list.sel + LIST_STEP[name], #list.files))
+  elseif list and (name == "enter" or name == "tab") then
+    pick_file(input)
+  elseif name == "enter" then
+    submit(self)
+  elseif list and name == "esc" then
+    input.list, input.dismissed = nil, list.at
+  elseif name == "esc" then
+    self.cache.input = nil
+  end
+end
+
+Plan.on = {
+  mouse = click,
+  paste = function(self, ev)
+    if not self.cache.input then return end
+    -- A task is one line of text.
+    local text = (ev.text or ""):gsub("%s+", " "):gsub("%c", "")
+    insert_text(self, text)
+    self:redraw()
+  end,
+}
+
 -- Keys --------------------------------------------------------------------
 
--- Every key first clears the last message, and answers the list of
--- files or the delete question if one is open. fn gets the key before
--- it, for dd.
-local function on_key(name, fn)
+-- What each key does outside the prompt. fn gets the key before it, for dd.
+local actions = {}
+local function on_key(name, fn) actions[name] = fn end
+
+-- Every key goes to the prompt if it is open. Otherwise it clears the
+-- last message, and answers the delete question if that is open.
+local function bind(name, char)
   Plan.keys[name] = function(self)
     local c = self.cache
-    local doomed, before = c.doomed, c.before
-    c.doomed, c.before, c.message = nil, nil, nil
-    if c.pick then
-      pick_key(self, name)
-    elseif not doomed then
-      fn(self, before)
-    elseif name == "y" then
-      edit_here(self, doomed, { op = "delete" })
+    if c.input then
+      prompt_key(self, name, char)
+    else
+      local doomed, before = c.doomed, c.before
+      c.doomed, c.before, c.message = nil, nil, nil
+      if not doomed then
+        if actions[name] then actions[name](self, before) end
+      elseif name == "y" then
+        edit_here(self, doomed, { op = "delete" })
+      end
     end
     update_folds(self)
     self:redraw()
   end
+end
+
+for b = 33, 126 do
+  local c = string.char(b)
+  bind(c:find("%u") and "shift+" .. c:lower() or c, c)
+end
+bind("space", " ")
+bind("shift+space", " ")
+for _, name in ipairs({ "enter", "esc", "tab" }) do bind(name) end
+for _, names in ipairs({ MOVE, DELETE, LIST_STEP }) do
+  for name in pairs(names) do bind(name) end
 end
 
 -- fn gets the task under the cursor, and does not run without one.
@@ -579,10 +818,10 @@ local function add_key(name, title, child)
     local p = self.state.plan
     if not p then return end
     local ref = cursor_ref(self)
-    ask(self, {
+    open_prompt(self, {
       title = ref and title or "add ›",
       done = function(text)
-        edit_here(self, ref or { path = p.path, section = p.section },
+        return edit_here(self, ref or { path = p.path, section = p.section },
           { op = "add", text = text, child = ref ~= nil and child })
       end,
     })
@@ -590,10 +829,10 @@ local function add_key(name, title, child)
 end
 
 local function edit_text(self, ref)
-  ask(self, {
-    title = "edit ›", was = ref.task,
-    done = function(text) edit_here(self, ref, { op = "text", text = text }) end,
-  }, ref.task)
+  open_prompt(self, {
+    title = "edit ›", text = ref.task,
+    done = function(text) return edit_here(self, ref, { op = "text", text = text }) end,
+  })
 end
 
 move_cursor("j", 1)
@@ -621,7 +860,14 @@ on_task("d", function(self, ref, before)
     edit_here(self, ref, { op = "delete" })
   end
 end)
-on_task("o", open_file)
+on_key("o", function(self)
+  local task = self.state.plan and self.state.plan.tasks[self.state.sel]
+  if task and task.file then
+    open_file(self, task.file)
+  elseif task then
+    self.cache.message = dim("This task names no file. Press e, then type @ to add one.")
+  end
+end)
 on_task("s", function(self, ref)
   local where = ref.path .. (ref.section and "#" .. ref.section or "")
   tell_agent(self, "Work on this task from the plan at " .. where .. ": " .. ref.task,
@@ -632,20 +878,19 @@ on_key("w", function(self)
   tell_agent(self, WRITE_PLAN, "Asked claude to write its plan. It appears here once written.")
 end)
 on_key("q", function(self) self:close() end)
--- These only answer the delete question and the list of files.
-for _, name in ipairs({ "y", "n", "esc" }) do on_key(name, function() end) end
-
 -- Styles are made once, by what they combine.
 local span_styles = {}
 local function span_style(state, selected, span)
   local key = table.concat({
-    state, selected and "s" or "", span.bold and "b" or "", span.code and "c" or "", span.link or "",
+    state, selected and "s" or "", span.bold and "b" or "", span.code and "c" or "",
+    span.file and "f" or "", span.link or "",
   }, "|")
   if not span_styles[key] then
     local s = {}
     for k, v in pairs(TEXT[state]) do s[k] = v end
     if selected or span.bold then s.bold = true end
-    if span.code then s.fg = "cyan" end
+    if span.code or span.file then s.fg = "cyan" end
+    if span.file then s.underline = true end
     if span.link then s.underline, s.link = true, span.link end
     span_styles[key] = style(s)
   end
@@ -674,9 +919,16 @@ local function wrap_spans(spans, width)
   return lines
 end
 
-local function print_spans(frame, x, y, line, state, selected)
+-- Prints a line of spans. hits gets the place of each file, for a click,
+-- where above is the number of rows over this frame.
+local function print_spans(frame, x, y, line, state, selected, hits, above)
   for _, part in ipairs(line) do
-    x = frame:print(x, y, span_style(state, selected, part[2])(part[1]))
+    local text, span = part[1], part[2]
+    local stop = frame:print(x, y, span_style(state, selected, span)(text))
+    if span.file then
+      hits[#hits + 1] = { x = x, stop = stop, y = above + y, file = span.file }
+    end
+    x = stop
   end
 end
 
@@ -719,7 +971,7 @@ local function layout(self, width)
   return lines, first, last
 end
 
-local function draw_tasks(self, frame)
+local function draw_tasks(self, frame, above)
   local lines, first, last = layout(self, frame.width)
   -- Scroll only as far as the cursor's task needs.
   local top = self.cache.top or 1
@@ -735,22 +987,69 @@ local function draw_tasks(self, frame)
       if l.selected then frame:print(1, y, cursor("▸")) end
       frame:print(l.lead + 1, y, MARK_STYLE[state](MARK[state]))
     end
-    print_spans(frame, l.lead + 5, y, l.line, state, l.selected)
+    print_spans(frame, l.lead + 5, y, l.line, state, l.selected, self.cache.hits, above)
     if l.count then frame:print_right(y, dim(l.count)) end
   end
 end
 
-local function draw_pick(pick, frame)
-  local n = #pick.files
-  frame:print(3, 1, dim(string.format("%d %s for @%s", n, n == 1 and "file" or "files", pick.name)))
-  local _, list = frame:cut_top(1)
-  if pick.sel >= pick.top + list.height then pick.top = pick.sel - list.height + 1 end
-  pick.top = math.min(pick.top, pick.sel)
-  for y = 1, math.min(list.height, n - pick.top + 1) do
-    local i = pick.top + y - 1
-    local path = rex.text.truncate_left(pick.files[i], math.max(frame.width - 2, 1))
-    if i == pick.sel then list:print(1, y, cursor("▸")) end
-    list:print(3, y, i == pick.sel and bold(path) or path)
+local function draw_rule(frame, label, paint)
+  frame:print(1, 1, dim("─ "), (paint or dim)(label .. " "),
+    dim(string.rep("─", frame.width - rex.text.width(label) - 3)))
+end
+
+local function draw_list(frame, list)
+  draw_rule(frame, "Files")
+  local _, rows = frame:cut_top(1)
+  if list.sel >= list.top + rows.height then list.top = list.sel - rows.height + 1 end
+  list.top = math.min(list.top, list.sel)
+  for y = 1, math.min(rows.height, #list.files - list.top + 1) do
+    local i = list.top + y - 1
+    local path = rex.text.truncate_left(list.files[i], math.max(frame.width - 2, 1))
+    if i == list.sel then rows:print(1, y, cursor("▸")) end
+    rows:print(3, y, i == list.sel and bold(path) or path)
+  end
+end
+
+-- Splits the prompt's text into rows, each the first and last character
+-- in it. Returns the row that the caret is in too.
+local function prompt_rows(input, width)
+  local room = math.max(width - rex.text.width(input.title) - 1, 4)
+  local rows, used, at = { { 1, 0 } }, 0, 1
+  for i = 1, #input.chars + 1 do -- the last is the caret after the text
+    local w = rex.text.width(input.chars[i] or " ")
+    if used + w > room then
+      rows[#rows + 1], used = { i, i - 1 }, 0
+    end
+    used, rows[#rows][2] = used + w, i
+    if i == input.pos + 1 then at = #rows end
+  end
+  return rows, at
+end
+
+local function draw_prompt(frame, input)
+  local rule, body = frame:cut_top(1)
+  if input.note then
+    draw_rule(rule, input.note, red)
+  elseif input.list then
+    draw_rule(rule, "↑/↓ choose · enter insert · esc close the list")
+  else
+    draw_rule(rule, "enter save · esc cancel · @ for a file")
+  end
+  local rows, at = prompt_rows(input, frame.width)
+  local top = math.max(at - body.height + 1, 1)
+  local lead = rex.text.width(input.title) + 2
+  if top == 1 then body:print(1, 1, dim(input.title)) end
+  for y = 1, math.min(body.height, #rows - top + 1) do
+    local x = lead
+    local first, last = rows[top + y - 1][1], rows[top + y - 1][2]
+    local pos = input.pos + 1
+    if pos < first or pos > last then
+      body:print(x, y, table.concat(input.chars, "", first, math.min(last, #input.chars)))
+    else
+      x = body:print(x, y, table.concat(input.chars, "", first, pos - 1))
+      x = body:print(x, y, caret(input.chars[pos] or " "))
+      body:print(x, y, table.concat(input.chars, "", pos + 1, math.min(last, #input.chars)))
+    end
   end
 end
 
@@ -786,20 +1085,15 @@ local function detail(self, width, max)
   return label, lines
 end
 
-local function draw_detail(frame, label, lines)
-  frame:print(1, 1, dim("─ " .. label .. " " .. string.rep("─", frame.width - #label - 3)))
-  for y, line in ipairs(lines) do print_spans(frame, 1, y + 1, line, "note", false) end
+local function draw_detail(frame, label, lines, hits, above)
+  draw_rule(frame, label)
+  for y, line in ipairs(lines) do print_spans(frame, 1, y + 1, line, "note", false, hits, above) end
 end
 
 local function draw_footer(self, frame)
   frame:print(1, 1, dim(string.rep("─", frame.width)))
   local line = frame:row(2)
-  if self.cache.pick then
-    line:hints{
-      { key = "enter", label = "insert" }, { key = "j/k", label = "move" },
-      { key = "esc", label = "back to the text" },
-    }
-  elseif self.cache.doomed then
+  if self.cache.doomed then
     line:print(1, 1, red('Delete "' .. rex.text.truncate(self.cache.doomed.task,
       math.max(frame.width - 34, 8)) .. '" and its ' .. self.cache.doomed_more .. "? y/n"))
   elseif self.cache.message then
@@ -823,8 +1117,12 @@ local function draw_footer(self, frame)
 end
 
 function Plan:draw(screen)
-  local body, foot = screen:cut_bottom(2)
-  draw_footer(self, foot)
+  local input = self.cache.input
+  self.cache.hits = {}
+  local below = 2
+  if input then below = 1 + math.min(#prompt_rows(input, screen.width), PROMPT_ROWS) end
+  local body, foot = screen:cut_bottom(below)
+  if input then draw_prompt(foot, input) else draw_footer(self, foot) end
 
   local plan = self.state.plan
   if not plan then
@@ -838,18 +1136,24 @@ function Plan:draw(screen)
   end
   local head, list = body:cut_top(2)
   draw_header(plan, head)
-  if self.cache.pick then return draw_pick(self.cache.pick, list) end
-  if screen.height >= MIN_DETAIL_HEIGHT then
+  if input and input.list then
+    local rows = math.min(#input.list.files, LIST_ROWS, math.floor(list.height / 2) - 1)
+    if rows > 0 then
+      local files
+      list, files = list:cut_bottom(rows + 1)
+      draw_list(files, input.list)
+    end
+  elseif screen.height >= MIN_DETAIL_HEIGHT then
     local label, lines = detail(self, screen.width, math.floor(screen.height / 3) - 1)
     if label then
-      local below
-      list, below = list:cut_bottom(#lines + 1)
-      draw_detail(below, label, lines)
+      local notes
+      list, notes = list:cut_bottom(#lines + 1)
+      draw_detail(notes, label, lines, self.cache.hits, head.height + list.height)
     end
   end
   if #plan.tasks == 0 then
     list:print(3, 1, dim("No tasks yet. Press a to add one."))
   else
-    draw_tasks(self, list)
+    draw_tasks(self, list, head.height)
   end
 end

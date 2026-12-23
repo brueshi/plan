@@ -104,10 +104,10 @@ func run(args []string, stdout io.Writer) error {
 		return edit(stdout, args[0])
 
 	case "files":
-		if len(args) != 1 {
-			return errors.New("files takes a part of a file's name")
+		if len(args) != 0 {
+			return errors.New("files takes no arguments")
 		}
-		return findFiles(ctx, stdout, args[0])
+		return listFiles(ctx, stdout)
 	}
 
 	var m view.Model

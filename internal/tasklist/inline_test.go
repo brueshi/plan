@@ -27,9 +27,9 @@ func TestInline(t *testing.T) {
 		{"é and 猫 **猫**", []Span{{Text: "é and 猫 "}, {Text: "猫", Bold: true}}},
 
 		// A path has no meaning to a terminal, and a script is not a page.
-		{"[view](internal/view.go)", []Span{{Text: "view"}}},
-		{"[x](javascript:alert)", []Span{{Text: "x"}}},
-		{"[x](https://a\x1b]8;;)", []Span{{Text: "x"}}},
+		{"[view](internal/view.go)", []Span{{Text: "view", Target: "internal/view.go"}}},
+		{"[x](javascript:alert)", []Span{{Text: "x", Target: "javascript:alert"}}},
+		{"[x](https://a\x1b]8;;)", []Span{{Text: "x", Target: "https://a\x1b]8;;"}}},
 
 		// Anything unfinished stays as written.
 		{"2 ** 3 ** 4", []Span{{Text: "2 ** 3 ** 4"}}},

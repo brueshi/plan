@@ -14,6 +14,10 @@
 --   block  true to use the native block in plan_block.lua, which must
 --          sit next to this file. Needs Rex Server 1.1.
 --          An older server ignores it and gets the pane.
+--   editor what the block opens a task's file in: "nvim" (the default),
+--          "vim", "hx", "code", "cursor", "zed", or "xcode". Or a command,
+--          such as { "subl", "{file}:{line}" }. Give it split = true if it
+--          runs in a terminal, and a full path if Rex can't find it.
 
 local M = {}
 
@@ -104,7 +108,7 @@ function M.setup(opts)
   -- Rex 1.0 has no rex.plugin.
   local use_block = opts.block and rex.plugin ~= nil
   if use_block then
-    rex.plugin{ name = "plan", module = "plan_block", settings = { bin = bin } }
+    rex.plugin{ name = "plan", module = "plan_block", settings = { bin = bin, editor = opts.editor } }
   end
 
   rex.action{

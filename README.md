@@ -87,9 +87,10 @@ pane, and it shows more:
   folds to one line when it is finished, but never around your cursor.
 - An area at the bottom shows the selected task's notes. For a task without
   notes, it shows the paragraph that opens the plan.
-- Tasks can name files. Type `@view.go` or `@view.go:120` in the add or edit
-  prompt and press Enter to pick from the repo's files. The plan keeps the
-  path as plain text. Press `o` to open it in Neovim.
+- Tasks can name files. Type `@` in the add or edit prompt, and the repo's
+  files are listed as you type. The plan keeps the path as plain text, such
+  as `internal/view/view.go:120`. The block draws it as a short link,
+  `view.go:120`. Click it, or press `o`, to open it in your editor.
 
 To install it:
 
@@ -100,6 +101,18 @@ To install it:
    ```lua
    require("plan").setup{ key = "cmd+shift+l", block = true }
    ```
+
+Files open in Neovim, in a split below the pane beside the plan. To use
+another editor, add `editor` to the setup line:
+
+```lua
+require("plan").setup{ key = "cmd+shift+l", block = true, editor = "zed" }
+```
+
+It can be `nvim`, `vim`, `hx`, `code`, `cursor`, `zed`, or `xcode`. It can also
+be a command, such as `{ "subl", "{file}:{line}" }`. Add `split = true` to a
+command that runs in a terminal. If Rex can't find the command, give its full
+path.
 
 An agent can call the block's methods. They return JSON, and they never
 move your cursor:
@@ -122,12 +135,10 @@ rex block new com.brueshi.plan.checklist '{"plan":"/path/to/design.md#rollout"}'
 
 Known limits:
 
-- The list of files opens after you press Enter, not while you type. Rex
-  doesn't pass a block the keys you press in a prompt.
+- Rex passes a block only the keys for ASCII characters. To put another
+  character in a task, such as `é`, paste it.
 - `@` searches the git repo where the block was opened. In a folder that
   holds several repos, it searches all of them.
-- While you type in the block's prompt, Rex holds calls to that block's
-  methods until you press Enter or Escape.
 - An open block keeps the methods it started with. After you update
   `plan_block.lua`, close the block and open it again.
 - The block shows its progress in its title. It does not report a tab status,
@@ -180,8 +191,8 @@ These work only in the native block:
 | Key | Action |
 | --- | --- |
 | `tab` | Fold or open the stage |
-| `o` | Open the task's file in Neovim, at its line |
-| `@name` | In the add and edit prompts, pick a file |
+| `o`, or a click on the link | Open the task's file in your editor, at its line |
+| `@` in a prompt | List files. Up and down choose, `enter` or `tab` inserts |
 
 ## Format
 

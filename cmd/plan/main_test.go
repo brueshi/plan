@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,14 +130,22 @@ func TestJSONParsesTheMarkdownToDraw(t *testing.T) {
 	}
 }
 
-func TestJSONNamesTheTasksFile(t *testing.T) {
+func TestJSONLinksTheFilesATaskNames(t *testing.T) {
 	env(t, "")
 	dir := t.TempDir()
 	for name, src := range map[string]string{
-		"view.go": "",
-		"PLAN.md": "- [ ] Fix view.go:12\n- [ ] Look\n  at view.go\n- [ ] No gone.go\n",
+		"a/view.go": "", "b/view.go": "", "a/main.go": "", "docs/my notes.md": "",
+		"PLAN.md": "- [ ] I look at a/main.go:120, then stop\n" +
+			"- [ ] Both `a/view.go` and b/view.go:7\n" +
+			"- [ ] See [the entry](a/main.go) and `docs/my notes.md`\n" +
+			"- [ ] Look\n  at a/main.go\n" +
+			"- [ ] No gone.go\n",
 	} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -144,14 +153,47 @@ func TestJSONNamesTheTasksFile(t *testing.T) {
 	if err := json.Unmarshal([]byte(runOK(t, "json", filepath.Join(dir, "PLAN.md"))), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := filepath.Join(dir, "view.go")
-	if f := got.Tasks[0].File; f == nil || f.Path != want || f.Line != 12 {
-		t.Errorf("from the text: %+v", f)
+
+	// What is drawn, with [name -> file:line] for a link.
+	draw := func(line []span) string {
+		var b strings.Builder
+		for _, sp := range line {
+			if sp.File == nil {
+				b.WriteString(sp.Text)
+				continue
+			}
+			rel, err := filepath.Rel(dir, sp.File.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&b, "[%s -> %s:%d]", sp.Text, rel, sp.File.Line)
+		}
+		return b.String()
 	}
-	if f := got.Tasks[1].File; f == nil || f.Path != want || f.Line != 0 {
-		t.Errorf("from the notes: %+v", f)
+	for i, want := range []string{
+		"I look at [main.go:120 -> a/main.go:120], then stop",
+		"Both [a/view.go -> a/view.go:0] and [b/view.go:7 -> b/view.go:7]",
+		"See [the entry -> a/main.go:0] and [my notes.md -> docs/my notes.md:0]",
+		"",
+		"",
+	} {
+		if s := draw(got.Tasks[i].Spans); s != want {
+			t.Errorf("task %d: %s\nwant %s", i, s, want)
+		}
 	}
-	if f := got.Tasks[2].File; f != nil {
-		t.Errorf("a file that isn't there: %+v", *f)
+	if !got.Tasks[1].Spans[1].Code {
+		t.Error("a path in backticks is no longer code")
+	}
+	if s := draw(got.Tasks[3].NoteLines[0]); s != "at [main.go -> a/main.go:0]" {
+		t.Errorf("notes: %s", s)
+	}
+	for i, want := range []string{"main.go", "view.go", "main.go", "main.go", ""} {
+		f := got.Tasks[i].File
+		if (f == nil) != (want == "") || f != nil && filepath.Base(f.Path) != want {
+			t.Errorf("task %d opens %+v, want %q", i, f, want)
+		}
+	}
+	if text := got.Tasks[0].Text; text != "I look at a/main.go:120, then stop" {
+		t.Errorf("the text to edit changed: %q", text)
 	}
 }

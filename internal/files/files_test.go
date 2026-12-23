@@ -50,49 +50,25 @@ func tempDir(t *testing.T) string {
 	return dir
 }
 
-func TestFind(t *testing.T) {
+func TestList(t *testing.T) {
 	dir := tempDir(t)
-	repo(t, dir, "internal/view/view.go", "internal/view/view_test.go", "cmd/review.go",
-		"view/README.md", "gone_view.go", "docs/CDN Index.md")
-	write(t, dir, "new/view.go", "skip/view.go")
+	repo(t, dir, "internal/view.go", "gone.go", "docs/a b.md", "z.go")
+	write(t, dir, "new.go", "skip/x.go")
 	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("skip\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(dir, "gone_view.go")); err != nil {
+	if err := os.Remove(filepath.Join(dir, "gone.go")); err != nil {
 		t.Fatal(err)
 	}
-
-	tests := []struct {
-		query string
-		want  []string
-	}{
-		// The name, its start, inside it, then only in the folder.
-		{"view", []string{"internal/view/view.go", "internal/view/view_test.go", "new/view.go",
-			"cmd/review.go", "view/README.md"}},
-		{"VIEW.go:12", []string{"new/view.go:12", "internal/view/view.go:12", "cmd/review.go:12"}},
-		{"view/view.go", []string{"internal/view/view.go"}},
-		{"index", []string{"docs/CDN Index.md"}},
-		{"nothing", []string{}},
-	}
-	for _, tt := range tests {
-		// From a folder inside the repo, paths still start at its root.
-		got, err := Find(context.Background(), filepath.Join(dir, "internal"), tt.query)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tt.query == "view" { // ties break by length, checked below
-			if len(got) != len(tt.want) || got[len(got)-1] != "view/README.md" || got[len(got)-2] != "cmd/review.go" {
-				t.Errorf("Find(%q) = %q", tt.query, got)
-			}
-			continue
-		}
-		if !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("Find(%q) = %q, want %q", tt.query, got, tt.want)
-		}
+	// From a folder inside the repo, paths still start at its root.
+	got, err := List(context.Background(), filepath.Join(dir, "internal"))
+	want := []string{"z.go", "new.go", ".gitignore", "docs/a b.md", "internal/view.go"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, %v, want %q", got, err, want)
 	}
 }
 
-func TestFindInAFolderOfRepos(t *testing.T) {
+func TestListInAFolderOfRepos(t *testing.T) {
 	dir := tempDir(t)
 	repo(t, filepath.Join(dir, "one"), "main.go")
 	repo(t, filepath.Join(dir, "two"), "cmd/main.go")
@@ -101,57 +77,61 @@ func TestFindInAFolderOfRepos(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := Find(context.Background(), dir, "main.go")
+	got, err := List(context.Background(), dir)
 	if want := []string{"one/main.go", "two/cmd/main.go"}; err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q, %v, want %q", got, err, want)
 	}
-	if _, err := Find(context.Background(), filepath.Join(dir, "loose"), "main"); err == nil ||
+	if _, err := List(context.Background(), filepath.Join(dir, "loose")); err == nil ||
 		!strings.Contains(err.Error(), "no git repo") {
 		t.Fatalf("outside any repo: err = %v", err)
 	}
 }
 
-func TestFirst(t *testing.T) {
+func TestScan(t *testing.T) {
 	dir := tempDir(t)
-	repo(t, filepath.Join(dir, "app"), "internal/view.go", "app/[id]/page.tsx", "docs/a b.md", "Makefile", "e.g")
+	repo(t, filepath.Join(dir, "app"), "internal/view.go", "app/[id]/page.tsx", "docs/a b.md", "Makefile", "x.go")
 	write(t, dir, "notes.md")
 	t.Setenv("HOME", dir)
 	app := filepath.Join(dir, "app")
 
-	tests := []struct {
+	type hit struct {
 		text, path string
 		line       int
+	}
+	tests := []struct {
+		text  string
+		whole bool
+		want  []hit
 	}{
-		{"Fix the scroll in internal/view.go:120", "app/internal/view.go", 120},
-		{"Fix internal/view.go:12:5, then stop", "app/internal/view.go", 12},
-		{"(see `internal/view.go`).", "app/internal/view.go", 0},
-		{"read [the view](internal/view.go:7)", "app/internal/view.go", 7},
-		{"open app/[id]/page.tsx.", "app/app/[id]/page.tsx", 0},
-		{"open `docs/a b.md:3` now", "app/docs/a b.md", 3},
-		{"**internal/view.go**: go", "app/internal/view.go", 0},
-		{"missing.go then internal/view.go", "app/internal/view.go", 0},
-		{"~/notes.md", "notes.md", 0},
-		{"at " + dir + "/notes.md:2", "notes.md", 2},
-		{"Makefile:3", "app/Makefile", 3},
-		{"run the Makefile", "", 0}, // too likely to be a word
-		{"internal/ is a folder", "", 0},
-		{"nothing here", "", 0},
-		{"", "", 0},
+		{"Fix the scroll in internal/view.go:120", false, []hit{{"internal/view.go:120", "app/internal/view.go", 120}}},
+		{"Fix (internal/view.go:12:5), then x.go.", false, []hit{
+			{"internal/view.go:12:5", "app/internal/view.go", 12}, {"x.go", "app/x.go", 0}}},
+		{"./x.go,internal/view.go", false, []hit{{"./x.go", "app/x.go", 0}, {"internal/view.go", "app/internal/view.go", 0}}},
+		{"open app/[id]/page.tsx.", false, []hit{{"app/[id]/page.tsx", "app/app/[id]/page.tsx", 0}}},
+		{"docs/a b.md:3", true, []hit{{"docs/a b.md:3", "app/docs/a b.md", 3}}},
+		{"docs/a b.md:3", false, nil},
+		{"go run x.go", true, []hit{{"x.go", "app/x.go", 0}}},
+		{"é 猫 x.go 猫", false, []hit{{"x.go", "app/x.go", 0}}},
+		{"~/notes.md and " + dir + "/notes.md:2", false, []hit{
+			{"~/notes.md", "notes.md", 0}, {dir + "/notes.md:2", "notes.md", 2}}},
+		{"Makefile:3 but not the Makefile", false, []hit{{"Makefile:3", "app/Makefile", 3}}},
+		{"gone.go, internal/, e.g. this", false, nil},
+		{"", true, nil},
 	}
 	for _, tt := range tests {
-		got := First(tt.text, []string{"", app})
-		if tt.path == "" {
-			if got != nil {
-				t.Errorf("First(%q) = %+v, want none", tt.text, *got)
+		var got []hit
+		for _, f := range Scan(tt.text, tt.whole, []string{"", app}) {
+			rel, err := filepath.Rel(dir, f.Ref.Path)
+			if err != nil {
+				t.Fatal(err)
 			}
-			continue
+			got = append(got, hit{tt.text[f.Start:f.End], rel, f.Ref.Line})
+			if want := map[bool]string{true: dir, false: app}[rel == "notes.md"]; f.Ref.Dir != want {
+				t.Errorf("Scan(%q): dir %q, want %q", tt.text, f.Ref.Dir, want)
+			}
 		}
-		want := Ref{Path: filepath.Join(dir, tt.path), Line: tt.line, Dir: app}
-		if tt.path == "notes.md" {
-			want.Dir = dir
-		}
-		if got == nil || *got != want {
-			t.Errorf("First(%q) = %+v, want %+v", tt.text, got, want)
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("Scan(%q) = %+v, want %+v", tt.text, got, tt.want)
 		}
 	}
 }

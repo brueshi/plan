@@ -13,6 +13,10 @@ type Span struct {
 	Bold bool   `json:"bold,omitempty"`
 	Code bool   `json:"code,omitempty"`
 	Link string `json:"link,omitempty"` // a web or mail address
+
+	// Target is what a link points to when it is no such
+	// address, such as a path. The reader decides what it is.
+	Target string `json:"-"`
 }
 
 var (
@@ -80,7 +84,7 @@ func appendInline(out []Span, s string, outer Span) []Span {
 			bold.Bold = true
 			out = appendInline(out, inner, bold)
 			from = i + size
-		case rest[0] == '[' && outer.Link == "":
+		case rest[0] == '[' && outer.Link == "" && outer.Target == "":
 			label, target, size, ok := linkSpan(rest)
 			if !ok {
 				break
@@ -88,10 +92,12 @@ func appendInline(out []Span, s string, outer Span) []Span {
 			skip = size
 			add(styled(s[from:i]))
 			link := outer
-			link.Link = webAddress(target)
+			if link.Link = webAddress(target); link.Link == "" {
+				link.Target = target
+			}
 			out = appendInline(out, label, link)
 			from = i + size
-		case outer.Link == "" && (i == 0 || !isWord(s[i-1])):
+		case outer.Link == "" && outer.Target == "" && (i == 0 || !isWord(s[i-1])):
 			addr := bareURL(rest)
 			if addr == "" {
 				break
@@ -110,7 +116,8 @@ func appendInline(out []Span, s string, outer Span) []Span {
 }
 
 func sameStyle(a, b Span) bool {
-	return a.Bold == b.Bold && a.Code == b.Code && a.Link == b.Link
+	a.Text, b.Text = "", ""
+	return a == b
 }
 
 // codeSpan reads the code span s starts with. size is the span's

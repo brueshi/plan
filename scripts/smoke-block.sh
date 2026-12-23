@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REX=${1:-rex}
-PARTS="show draw fold cursor edit files methods agent toggle"
+PARTS="show draw fold cursor edit prompt files editor methods agent toggle"
 
 # A Unix socket path has a limit of about 100
 # bytes, so this can't use the long TMPDIR.
@@ -32,7 +32,9 @@ run_part() {
   PATH=$T/bin:$PATH
   trap finish_part EXIT
   cp contrib/rex/plan.lua contrib/rex/plan_block.lua "$CONF/"
-  echo "require('plan').setup{ block = true, bin = '$ROOT/plan' }" > "$CONF/init.lua"
+  local editor=""
+  if [ "$1" = editor ]; then editor=", editor = { '$T/bin/gui', '{line}', '{file}' }"; fi
+  echo "require('plan').setup{ block = true, bin = '$ROOT/plan'$editor }" > "$CONF/init.lua"
   printf -- '- [x] First\n- [~] Second\n  - [ ] Third\n' > "$T/work/PLAN.md"
   rexc server run --listen "$SERVER" --state-dir "$T/server" > "$T/server.log" 2>&1 &
   eventually "the plugin starts" "plugin: plan: running" rexc server status
@@ -75,11 +77,17 @@ open_plan() {
   B=$(open_block "{\"plan\":\"$PLAN\"}")
 }
 screen() { rexc capture -s "$S" -b "$1"; }
+# screen_joined joins what the prompt wraps.
+screen_joined() { screen "$1" | tr -d '\n' | sed 's/       *//g'; }
 screen_vt() { rexc capture -s "$S" -b "$1" --format vt; }
 current() { rexc block call -s "$S" -b "$1" current; }
 press() { rexc send-key -s "$S" -b "$B" "$@"; }
 # type_text goes to an open prompt, or presses its characters as keys.
 type_text() { rexc send -s "$S" -b "$B" -- "$1"; }
+event() { rexc api call block.event "{\"session_id\":\"$S\",\"block_id\":\"$B\",\"event\":$1}" >/dev/null; }
+paste() { event "{\"type\":\"paste\",\"payload\":{\"text\":\"$1\"}}"; }
+# click COLUMN ROW, counted from 0.
+click() { event "{\"type\":\"mouse\",\"payload\":{\"kind\":\"press\",\"button\":\"left\",\"x\":$1,\"y\":$2}}"; }
 call() { rexc block call -s "$S" -b "$B" "$@"; }
 # file_is WHAT LINES: the plan comes to be exactly LINES.
 file_is() { eventually "$1" "<$2>" show_file; }
@@ -111,6 +119,9 @@ part_show() {
   eventually "says when there is no plan" "No plan for this session" screen "$B"
   eventually "current says so too" '"found":false' current "$B"
   eventually "shows an error" "no such file" screen "$P"
+  # Such as the name of a key that it does not know.
+  warnings() { echo "<$(grep -c 'level=WARN.*plugin=plan' "$T/server.log")>"; }
+  eventually "Rex accepts all of the block" "<0>" warnings
 }
 
 part_draw() {
@@ -207,12 +218,13 @@ part_edit() {
   file_is "K moves it up" $'- [~] A\n- [ ] B'
   press shift+a
   eventually "A asks for a subtask" "subtask ›" screen "$B"
-  type_text "- odd \"text\" 猫"
+  type_text "- odd \"text\" "
+  paste "猫"
   press enter
   file_is "A adds a subtask" $'- [~] A\n  - [ ] - odd "text" 猫\n- [ ] B'
   eventually "the cursor goes to it" "▸   [ ] - odd" screen "$B"
   press e
-  eventually "e starts from the text" 'edit ›  - odd "text"' screen "$B"
+  eventually "e starts from the text" 'edit › - odd "text"' screen "$B"
   type_text "!"
   press enter
   file_is "e changes the text" $'- [~] A\n  - [ ] - odd "text" 猫!\n- [ ] B'
@@ -242,66 +254,132 @@ part_edit() {
   eventually "q closes the block" 0 gone
 }
 
-part_files() {
+part_prompt() {
+  open_plan '- [ ] A\n'
+  eventually "opens a plan to type in" "▸ [ ] A" screen "$B"
+  press a
+  eventually "the prompt says what keys do" "enter save · esc cancel" screen "$B"
+  type_text 'aZ q~j@!#$%^&*()_+-={}[]|:;"<>,.?/x'
+  eventually "every key types itself" 'add › aZ q~j@!#$%^&*()_+-={}[]|:;"<>,.?/x' screen "$B"
+  press ctrl+u
+  type_text "one two three"
+  press alt+left alt+backspace
+  eventually "words can be deleted" "add › one three" screen "$B"
+  press home delete end backspace left left
+  type_text "X"
+  eventually "the caret moves" "add › ne thXre" screen "$B"
+  press ctrl+k ctrl+a
+  paste "é 猫\\n\\tpasted "
+  eventually "a paste becomes one line" "add › é 猫 pasted ne thX" screen "$B"
+  printf -- '- [ ] A\n- [ ] By the agent\n' > "$PLAN"
+  eventually "the plan updates while you type" "[ ] By the agent" screen "$B"
+  eventually "agents can call the block meanwhile" '"text":"By the agent"' current "$B"
+  press enter
+  file_is "enter saves" $'- [ ] A\n- [ ] é 猫 pasted ne thX\n- [ ] By the agent'
+  press a
+  type_text "0123456789012345678901234567890123456789012345678901234567890123456789"
+  eventually "a long text wraps" $'901234567890123\n      456789' screen "$B"
+  press esc
+  eventually "esc cancels" "space done" screen "$B"
+  press e
+  printf -- '- [ ] Gone\n' > "$PLAN"
+  eventually "the task goes while you type" "[ ] Gone" screen "$B"
+  type_text "!"
+  press enter
+  eventually "a failed edit keeps your text" "edit › é 猫 pasted ne thX!" screen "$B"
+  eventually "and says why" "not found" screen "$B"
+}
+
+# open_beside: opens a block on the repo in work, beside a terminal.
+open_beside() {
   mkdir -p "$T/work/internal/view" "$T/work/docs"
   touch "$T/work/internal/view/view.go" "$T/work/internal/view/view_test.go" "$T/work/docs/a view.md"
   git -C "$T/work" init -q
+  PLAN=$T/work/PLAN.md
+  # shellcheck disable=SC2059 # the plan has \n in it
+  printf -- "$1" > "$PLAN"
+  B=$(rexc block new -s "$S" com.brueshi.plan.checklist "{\"dir\":\"$T/work\"}" --json | jq -r '.block_ids[0]')
+  BESIDE=$(rexc block ls -s "$S" --json | jq -r --arg b "$B" '.blocks[] | select(.block_id != $b) | .block_id')
+  rexc move -s "$S" "$B" right "$BESIDE" >/dev/null
+  call resize '{"columns":60,"rows":12}' >/dev/null
+}
+
+part_files() {
   printf '#!/bin/sh\necho "in: $(pwd)"\necho "nvim got: $*"\nexec cat\n' > "$T/bin/nvim"
   chmod +x "$T/bin/nvim"
-  PLAN=$T/work/PLAN.md
-  printf -- '- [ ] A\n' > "$PLAN"
-  B=$(rexc block new -s "$S" com.brueshi.plan.checklist "{\"dir\":\"$T/work\"}" --json | jq -r '.block_ids[0]')
-  local beside
-  beside=$(rexc block ls -s "$S" --json | jq -r --arg b "$B" '.blocks[] | select(.block_id != $b) | .block_id')
-  rexc move -s "$S" "$B" right "$beside" >/dev/null
-  call resize '{"columns":60,"rows":12}' >/dev/null
+  open_beside '- [ ] A\n'
   eventually "opens beside a terminal" "▸ [ ] A" screen "$B"
   press o
   eventually "o needs a file" "This task names no file" screen "$B"
 
   press a
-  eventually "a asks for a task" "add ›" screen "$B"
-  type_text "Fix @view.go:12, me@view.go and @nope"
+  type_text "I look at me@view.go @"
+  eventually "@ lists files" "─ Files ─" screen "$B"
+  type_text "VIEW"
+  eventually "typing narrows the list" $'▸ internal/view/view.go\n  internal/view/view_test.go\n  docs/a view.md' screen "$B"
+  type_text "_t"
+  eventually "and narrows it more" $'─\n▸ internal/view/view_test.go\n─ ↑/↓ choose' screen "$B"
+  press backspace backspace
+  eventually "and widens it" "docs/a view.md" screen "$B"
+  type_text ".go:120"
+  eventually "a line is not part of the name" "▸ internal/view/view.go" screen "$B"
   press enter
-  eventually "@ opens a list" "1 file for @view.go:12" screen "$B"
-  eventually "with the file's path" "▸ internal/view/view.go:12" screen "$B"
-  eventually "and its own keys" "enter insert" screen "$B"
-  press esc
-  eventually "esc goes back to the text" "add ›  Fix @view.go:12, me@view.go and @nope" screen "$B"
+  eventually "enter inserts the path" "add › I look at me@view.go internal/view/view.go:120" screen_joined "$B"
+  file_is "and saves nothing yet" '- [ ] A'
   press enter
-  eventually "enter opens the list again" "▸ internal/view/view.go:12" screen "$B"
-  file_is "nothing is written before a pick" '- [ ] A'
-  press enter
-  file_is "a pick becomes plain text" $'- [ ] A\n- [ ] Fix internal/view/view.go:12, me@view.go and @nope'
-  eventually "a name with no file is reported" "No file matches @nope" screen "$B"
+  file_is "the plan has plain text" $'- [ ] A\n- [ ] I look at me@view.go internal/view/view.go:120'
+  eventually "the block draws the short name" "▸ [ ] I look at me@view.go view.go:120" screen "$B"
+  eventually "as a link" '38;5;6mview.go:120' screen_vt "$B"
+  eventually "agents get the file" '"line":120,"path":"' current "$B"
 
   press e
-  eventually "e asks too" "edit ›" screen "$B"
   type_text " @view"
+  press down down down up down tab
+  eventually "keys choose, and tab inserts" '`docs/a view.md`' screen_joined "$B"
+  type_text " @internal/test"
+  eventually "folders narrow the list too" "▸ internal/view/view_test.go" screen "$B"
+  press esc
+  lacks() { [[ $(screen "$B") == *"$1"* ]] || echo gone; }
+  eventually "esc closes only the list" gone lacks "─ Files ─"
   press enter
-  eventually "the list has every match" "3 files for @view" screen "$B"
-  press shift+g
-  eventually "keys move in the list" "▸ docs/a view.md" screen "$B"
-  press enter
-  file_is "a path with spaces gets backticks" $'- [ ] A\n- [ ] Fix internal/view/view.go:12, me@view.go and @nope `docs/a view.md`'
-  eventually "agents get the file" '"line":12,"path":"' current "$B"
+  file_is "and enter saves what is typed" $'- [ ] A\n- [ ] I look at me@view.go internal/view/view.go:120 `docs/a view.md` @internal/test'
 
-  press k j
   eventually "a task with a file offers o" "o open file" screen "$B"
+  editors() { rexc block ls -s "$S" --json | jq -r --arg b "$B" --arg t "$BESIDE" '.blocks[] | select(.block_id != $b and .block_id != $t) | .block_id'; }
+  editor() { rexc capture -s "$S" -b "$(editors | tail -1)" --unwrap; }
+  click 14 3
+  click 27 9
   press o
-  editor() {
-    local id
-    id=$(rexc block ls -s "$S" --json | jq -r --arg b "$B" --arg t "$beside" '.blocks[] | select(.block_id != $b and .block_id != $t) | .block_id')
-    rexc capture -s "$S" -b "$id" --unwrap
-  }
-  eventually "o opens Neovim at the line" "nvim got: +12 -- " editor
+  eventually "o opens Neovim at the line" "nvim got: +120 -- " editor
   eventually "on the file" "/work/internal/view/view.go" editor
   eventually "in its repo" $'/files/work\nnvim got' editor
+  count() { editors | wc -l; }
+  eventually "a click off a link opens nothing" 1 count
   splits() {
-    rexc api call session.view "{\"session_id\":\"$S\"}" | jq -c --arg t "$beside" \
+    rexc api call session.view "{\"session_id\":\"$S\"}" | jq -c --arg t "$BESIDE" \
       '[.. | .split? // empty | select(.before.block_id == $t) | .direction]'
   }
   eventually "below the pane beside the plan" '["vertical"]' splits
+}
+
+part_editor() {
+  printf '#!/bin/sh\necho "$*" >> "%s/opened"\n' "$T" > "$T/bin/gui"
+  chmod +x "$T/bin/gui"
+  touch "$T/opened"
+  open_beside '- [ ] A\n- [ ] I look at the file internal/view/view.go:120 and stop\n  see `docs/a view.md`\n'
+  eventually "opens a plan with links" "[ ] I look at the file view.go:120 and stop" screen "$B"
+  opened() { cat "$T/opened"; }
+  click 24 3 # either side of the link, then its first column
+  click 36 3
+  click 25 3
+  eventually "a click opens your editor on the file" "/editor/work/internal/view/view.go" opened
+  eventually "at its line" "120 /" opened
+  once() { wc -l < "$T/opened"; }
+  eventually "only a click on the link does" 1 once
+  press j
+  eventually "notes have links" "see a view.md" screen "$B"
+  click 6 9
+  eventually "and they open" "/editor/work/docs/a view.md" opened
 }
 
 part_methods() {
