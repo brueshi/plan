@@ -165,11 +165,12 @@ local function update_folds(self)
   self.state.folds = folds
 end
 
--- Opens the stage around the cursor if it hides the cursor.
-local function reveal_cursor(self)
+-- Opens the stage around the cursor if it hides the cursor, or, with
+-- was_open, if it is folded at all.
+local function reveal_cursor(self, was_open)
   local _, of = stages(self.state.plan)
-  local s = hidden_by(self, of, self.state.sel)
-  if s then
+  local s = of[self.state.sel]
+  if s and is_folded(self, s) and (was_open or self.state.sel ~= s.first) then
     self.state.folds[s.key] = { finished = s.finished, fold = false, wait = s.finished }
   end
 end
@@ -179,12 +180,16 @@ local function show(self, plan)
   if not (old and plan and old.path == plan.path and old.section == plan.section) then
     old, self.state.sel, self.state.folds = nil, 1, nil
   end
+  -- Stages with one name are told apart by their order. When one goes,
+  -- the next takes over its fold, which must not close on the cursor.
+  local around = old and select(2, stages(old))[self.state.sel or 1]
+  local was_open = old and not (around and is_folded(self, around))
   local kept = keep_cursor(self, old, plan)
   self.state.plan, self.state.err = plan, nil
   clamp_cursor(self)
   update_folds(self)
   if kept then
-    reveal_cursor(self)
+    reveal_cursor(self, was_open)
   elseif plan then
     -- Its task is gone, so the cursor can go to the stage.
     local _, of = stages(plan)

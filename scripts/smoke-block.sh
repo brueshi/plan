@@ -181,6 +181,14 @@ part_cursor() {
   eventually "a stage finished elsewhere folds" $'1 task\n  [ ] Two' screen "$B"
   printf -- '- [x] One\n  - [x] A\n  - [x] Run tests\n- [ ] Two\n' > "$PLAN"
   eventually "a stage opens for a task that moves into it" $'▸   [x] Run tests\n  [ ] Two' screen "$B"
+
+  open_plan '- [x] Same\n  - [x] A\n- [x] Same\n  - [x] B\n- [ ] End\n'
+  eventually "two stages with one name fold" $'1 task\n  [x] Same                                            1 task' screen "$B"
+  press j tab
+  eventually "the second one opens" $'1/1\n    [x] B' screen "$B"
+  printf -- '- [x] Same\n  - [x] B\n- [ ] End\n- [ ] More\n' > "$PLAN"
+  eventually "the change is on screen" "[ ] More" screen "$B"
+  eventually "it stays open when the first one goes" $'1/1\n    [x] B' screen "$B"
 }
 
 part_edit() {
