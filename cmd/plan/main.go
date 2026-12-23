@@ -44,7 +44,7 @@ func run(args []string, stdout io.Writer) error {
 	cmd := "view"
 	if len(args) > 0 {
 		switch args[0] {
-		case "view", "use", "new", "which", "json":
+		case "view", "use", "new", "which", "json", "edit":
 			cmd, args = args[0], args[1:]
 		case "-h", "--help", "help":
 			fmt.Fprintln(stdout, usage)
@@ -96,6 +96,12 @@ func run(args []string, stdout io.Writer) error {
 
 	case "json":
 		return writeJSON(stdout, session, args)
+
+	case "edit":
+		if len(args) != 1 {
+			return errors.New("edit takes one JSON object")
+		}
+		return edit(stdout, args[0])
 	}
 
 	var m view.Model

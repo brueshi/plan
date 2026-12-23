@@ -19,6 +19,10 @@ type planJSON struct {
 	Done    int        `json:"done"`
 	Total   int        `json:"total"`
 	Tasks   []taskJSON `json:"tasks"`
+
+	// Focus is the index in Tasks of the task an edit
+	// touched. It is left out when there is none.
+	Focus *int `json:"focus,omitempty"`
 }
 
 type taskJSON struct {
@@ -41,15 +45,27 @@ func writeJSON(w io.Writer, session string, args []string) error {
 	if err != nil {
 		return err
 	}
-	sec, err := doc.Section(t.Section)
+	out, err := newPlanJSON(t, doc)
 	if err != nil {
 		return err
 	}
+	return json.NewEncoder(w).Encode(out)
+}
 
+func newPlanJSON(t active.Target, doc *tasklist.Document) (planJSON, error) {
+	sec, err := doc.Section(t.Section)
+	if err != nil {
+		return planJSON{}, err
+	}
+	// The reader may run in another directory.
+	path, err := filepath.Abs(t.Path)
+	if err != nil {
+		return planJSON{}, err
+	}
 	out := planJSON{
-		Path:    t.Path,
+		Path:    path,
 		Section: sec.Heading,
-		Title:   filepath.Base(t.Path),
+		Title:   filepath.Base(path),
 		Tasks:   []taskJSON{},
 	}
 	if sec.Heading != "" {
@@ -63,7 +79,7 @@ func writeJSON(w io.Writer, session string, args []string) error {
 			Depth: it.Depth,
 		})
 	}
-	return json.NewEncoder(w).Encode(out)
+	return out, nil
 }
 
 func stateName(s tasklist.State) string {
