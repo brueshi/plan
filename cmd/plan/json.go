@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 
 	"github.com/brueshi/plan/internal/active"
+	"github.com/brueshi/plan/internal/files"
 	"github.com/brueshi/plan/internal/tasklist"
 )
 
@@ -36,6 +39,9 @@ type taskJSON struct {
 	// out when the text has no styles.
 	Spans     []span   `json:"spans,omitempty"`
 	NoteLines [][]span `json:"note_lines,omitempty"`
+
+	// File is the first file that the text or the notes name.
+	File *files.Ref `json:"file,omitempty"`
 }
 
 type span = tasklist.Span
@@ -78,6 +84,10 @@ func newPlanJSON(t active.Target, doc *tasklist.Document) (planJSON, error) {
 		Intro:   tasklist.Lines(doc.Intro(sec)),
 		Tasks:   []taskJSON{},
 	}
+	bases, err := fileBases(path)
+	if err != nil {
+		return planJSON{}, err
+	}
 	out.Done, out.Total = doc.Progress(sec)
 	for _, it := range doc.Items(sec) {
 		task := taskJSON{
@@ -87,6 +97,7 @@ func newPlanJSON(t active.Target, doc *tasklist.Document) (planJSON, error) {
 			Notes:     doc.Notes(it),
 			Spans:     tasklist.Inline(it.Text),
 			NoteLines: tasklist.Lines(doc.Notes(it)),
+			File:      files.First(it.Text+"\n"+doc.Notes(it), bases),
 		}
 		if len(task.Spans) == 1 && task.Spans[0] == (span{Text: it.Text}) {
 			task.Spans = nil
@@ -108,6 +119,31 @@ func title(doc *tasklist.Document, sec tasklist.Section, path string) string {
 		name += " › " + tasklist.Plain(tasklist.Inline(sec.Heading))
 	}
 	return name
+}
+
+// fileBases are the folders that a path in a plan can start from: where
+// the reader works, which is what plan files searches, then the plan's own.
+func fileBases(planPath string) ([]string, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Dir(planPath)
+	return []string{files.Root(cwd), cwd, files.Root(dir), dir}, nil
+}
+
+// findFiles prints the files that query matches. The Rex block sends it
+// what follows an @. Like edit, it is not in the usage text.
+func findFiles(ctx context.Context, w io.Writer, query string) error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	found, err := files.Find(ctx, cwd, query)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(w).Encode(map[string][]string{"files": found})
 }
 
 func stateName(s tasklist.State) string {

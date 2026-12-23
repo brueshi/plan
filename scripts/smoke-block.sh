@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REX=${1:-rex}
-PARTS="show draw fold cursor edit methods agent toggle"
+PARTS="show draw fold cursor edit files methods agent toggle"
 
 # A Unix socket path has a limit of about 100
 # bytes, so this can't use the long TMPDIR.
@@ -28,7 +28,8 @@ run_part() {
   T=$ROOT/$1
   SERVER=unix://$T/s.sock
   CONF=$T/config/rex
-  mkdir -p "$CONF" "$T/home" "$T/work"
+  mkdir -p "$CONF" "$T/home" "$T/work" "$T/bin"
+  PATH=$T/bin:$PATH
   trap finish_part EXIT
   cp contrib/rex/plan.lua contrib/rex/plan_block.lua "$CONF/"
   echo "require('plan').setup{ block = true, bin = '$ROOT/plan' }" > "$CONF/init.lua"
@@ -231,6 +232,68 @@ part_edit() {
   press q 2>/dev/null || true
   gone() { rexc block ls -s "$S" --json | jq --arg b "$B" '[.blocks[] | select(.block_id == $b)] | length'; }
   eventually "q closes the block" 0 gone
+}
+
+part_files() {
+  mkdir -p "$T/work/internal/view" "$T/work/docs"
+  touch "$T/work/internal/view/view.go" "$T/work/internal/view/view_test.go" "$T/work/docs/a view.md"
+  git -C "$T/work" init -q
+  printf '#!/bin/sh\necho "in: $(pwd)"\necho "nvim got: $*"\nexec cat\n' > "$T/bin/nvim"
+  chmod +x "$T/bin/nvim"
+  PLAN=$T/work/PLAN.md
+  printf -- '- [ ] A\n' > "$PLAN"
+  B=$(rexc block new -s "$S" com.brueshi.plan.checklist "{\"dir\":\"$T/work\"}" --json | jq -r '.block_ids[0]')
+  local beside
+  beside=$(rexc block ls -s "$S" --json | jq -r --arg b "$B" '.blocks[] | select(.block_id != $b) | .block_id')
+  rexc move -s "$S" "$B" right "$beside" >/dev/null
+  call resize '{"columns":60,"rows":12}' >/dev/null
+  eventually "opens beside a terminal" "▸ [ ] A" screen "$B"
+  press o
+  eventually "o needs a file" "This task names no file" screen "$B"
+
+  press a
+  eventually "a asks for a task" "add ›" screen "$B"
+  type_text "Fix @view.go:12, me@view.go and @nope"
+  press enter
+  eventually "@ opens a list" "1 file for @view.go:12" screen "$B"
+  eventually "with the file's path" "▸ internal/view/view.go:12" screen "$B"
+  eventually "and its own keys" "enter insert" screen "$B"
+  press esc
+  eventually "esc goes back to the text" "add ›  Fix @view.go:12, me@view.go and @nope" screen "$B"
+  press enter
+  eventually "enter opens the list again" "▸ internal/view/view.go:12" screen "$B"
+  file_is "nothing is written before a pick" '- [ ] A'
+  press enter
+  file_is "a pick becomes plain text" $'- [ ] A\n- [ ] Fix internal/view/view.go:12, me@view.go and @nope'
+  eventually "a name with no file is reported" "No file matches @nope" screen "$B"
+
+  press e
+  eventually "e asks too" "edit ›" screen "$B"
+  type_text " @view"
+  press enter
+  eventually "the list has every match" "3 files for @view" screen "$B"
+  press shift+g
+  eventually "keys move in the list" "▸ docs/a view.md" screen "$B"
+  press enter
+  file_is "a path with spaces gets backticks" $'- [ ] A\n- [ ] Fix internal/view/view.go:12, me@view.go and @nope `docs/a view.md`'
+  eventually "agents get the file" '"line":12,"path":"' current "$B"
+
+  press k j
+  eventually "a task with a file offers o" "o open file" screen "$B"
+  press o
+  editor() {
+    local id
+    id=$(rexc block ls -s "$S" --json | jq -r --arg b "$B" --arg t "$beside" '.blocks[] | select(.block_id != $b and .block_id != $t) | .block_id')
+    rexc capture -s "$S" -b "$id" --unwrap
+  }
+  eventually "o opens Neovim at the line" "nvim got: +12 -- " editor
+  eventually "on the file" "/work/internal/view/view.go" editor
+  eventually "in its repo" $'/files/work\nnvim got' editor
+  splits() {
+    rexc api call session.view "{\"session_id\":\"$S\"}" | jq -c --arg t "$beside" \
+      '[.. | .split? // empty | select(.before.block_id == $t) | .direction]'
+  }
+  eventually "below the pane beside the plan" '["vertical"]' splits
 }
 
 part_methods() {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,5 +126,32 @@ func TestJSONParsesTheMarkdownToDraw(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %s in %s", want, got)
 		}
+	}
+}
+
+func TestJSONNamesTheTasksFile(t *testing.T) {
+	env(t, "")
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"view.go": "",
+		"PLAN.md": "- [ ] Fix view.go:12\n- [ ] Look\n  at view.go\n- [ ] No gone.go\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got planJSON
+	if err := json.Unmarshal([]byte(runOK(t, "json", filepath.Join(dir, "PLAN.md"))), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(dir, "view.go")
+	if f := got.Tasks[0].File; f == nil || f.Path != want || f.Line != 12 {
+		t.Errorf("from the text: %+v", f)
+	}
+	if f := got.Tasks[1].File; f == nil || f.Path != want || f.Line != 0 {
+		t.Errorf("from the notes: %+v", f)
+	}
+	if f := got.Tasks[2].File; f != nil {
+		t.Errorf("a file that isn't there: %+v", *f)
 	}
 }

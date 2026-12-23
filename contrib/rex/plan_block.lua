@@ -331,7 +331,8 @@ end
 Plan.methods = {
   current = {
     description = "The plan this block shows: path, progress, and every task"
-      .. " with its state (todo, in_progress, done), depth, and notes. selected is"
+      .. " with its state (todo, in_progress, done), depth, notes, and the first"
+      .. " file it names. selected is"
       .. " the task under the person's cursor. found is false when there is"
       .. " no plan.",
     run = function(self)
@@ -340,7 +341,10 @@ Plan.methods = {
       local tasks = {}
       for i, t in ipairs(p.tasks) do
         -- The parsed text is only for drawing.
-        tasks[i] = { text = t.text, state = t.state, depth = t.depth, notes = t.notes }
+        tasks[i] = {
+          text = t.text, state = t.state, depth = t.depth, notes = t.notes,
+          file = t.file and { path = t.file.path, line = t.file.line },
+        }
       end
       local task = tasks[self.state.sel]
       return {
@@ -375,16 +379,146 @@ Plan.methods = {
   },
 }
 
+-- Files -------------------------------------------------------------------
+
+-- The first @name in text from a position on: where it starts and ends,
+-- and the name. An @ inside a word, as in an email address, is not one.
+local function find_mention(text, from)
+  while true do
+    local at, stop, name = text:find("@([^%s`]+)", from)
+    if not at then return nil end
+    name = name:gsub("[%.,;:!%?%)]+$", "")
+    if name ~= "" and (at == 1 or text:sub(at - 1, at - 1):find("[%s%(`]")) then
+      return at, at + #name, name
+    end
+    from = stop + 1
+  end
+end
+
+local ask
+
+-- Opens a list of files for each @name in turn, then hands the text to
+-- prompt.done. A name that no file matches stays as it was typed.
+local function pick_files(self, prompt, text, from, missing)
+  local at, stop, name = find_mention(text, from)
+  local found, err
+  if at then found, err = run_plan(self, "files", name) end
+  if not found then
+    prompt.done(text)
+    local note = err and red(first_line(err)) or missing and dim("No file matches @" .. missing)
+    self.cache.message = self.cache.message or note
+    return
+  end
+  if #found.files == 0 then
+    return pick_files(self, prompt, text, stop + 1, missing or name)
+  end
+  self.cache.pick = {
+    name = name, files = found.files, sel = 1, top = 1,
+    choose = function(path)
+      -- plan finds a path with spaces only between backticks.
+      if path:find("%s") then path = "`" .. path .. "`" end
+      pick_files(self, prompt, text:sub(1, at - 1) .. path .. text:sub(stop + 1), at + #path, missing)
+    end,
+    cancel = function() ask(self, prompt, text) end,
+  }
+end
+
+-- Asks for a task's text. prompt.done gets it, unless it is empty
+-- or the same as prompt.was.
+function ask(self, prompt, text)
+  text = self:input{ title = prompt.title, text = text }
+  if text and text ~= "" and text ~= prompt.was then pick_files(self, prompt, text, 1) end
+end
+
+-- The keys while the list is open.
+local function pick_key(self, name)
+  local pick = self.cache.pick
+  local step = ({
+    j = 1, down = 1, k = -1, up = -1, g = -math.huge, ["shift+g"] = math.huge,
+  })[name]
+  if step then
+    pick.sel = math.max(1, math.min(pick.sel + step, #pick.files))
+  elseif name == "enter" then
+    self.cache.pick = nil
+    pick.choose(pick.files[pick.sel])
+  elseif name == "esc" or name == "q" then
+    self.cache.pick = nil
+    pick.cancel()
+  end
+end
+
+local SHELL = "com.superlogical.terminal.shell"
+local POSIX = { sh = true, bash = true, dash = true, ksh = true, zsh = true }
+
+-- An interactive shell has the PATH that Neovim and its
+-- language servers get in any other pane.
+local function editor_command(file)
+  local command = { "nvim" }
+  if file.line then command[2] = string.format("+%d", file.line) end
+  command[#command + 1] = "--"
+  command[#command + 1] = file.path
+  local shell = os.getenv("SHELL") or "/bin/sh"
+  if not POSIX[shell:match("[^/]*$")] then return command end
+  return { shell, "-i", "-c", 'exec nvim "$@"', unpack(command) }
+end
+
+-- What is on the other side of this block's split.
+local function neighbor(node, id)
+  local s = node.split
+  if not s then return nil end
+  for _, side in ipairs({ { s.before, s.after }, { s.after, s.before } }) do
+    if side[1].block_id == id then
+      return side[2].split and side[2].split.split_id or side[2].block_id
+    end
+  end
+  return neighbor(s.before, id) or neighbor(s.after, id)
+end
+
+-- Opens the task's file below the panes beside the plan. That keeps
+-- the plan's width, and the agent's, so its output does not wrap again.
+local function open_file(self)
+  local file = self.state.plan.tasks[self.state.sel].file
+  if not file then
+    self.cache.message = dim("This task names no file. Add one with @ in e or a.")
+    return
+  end
+  local session = rex.block(self.id).session_id
+  local view, err = rex.session.view{ session_id = session }
+  local beside
+  for _, w in ipairs(view and view.windows or {}) do
+    for _, layer in ipairs(w.layers or {}) do
+      beside = beside or (layer.layout and neighbor(layer.layout, self.id))
+    end
+  end
+  if view then
+    _, err = rex.session.new_split{
+      session_id = session,
+      anchor_id = beside or self.id,
+      direction = beside and "vertical" or "horizontal",
+      side = "after",
+      focus = true,
+      layout = rex.layout.block{
+        flavor = SHELL,
+        options = { cwd = file.dir, command = editor_command(file) },
+      },
+    }
+  end
+  if err then self.cache.message = red("cannot open the file: " .. first_line(tostring(err))) end
+end
+
 -- Keys --------------------------------------------------------------------
 
--- Every key first clears the last message, and answers the delete
--- question if it is open. fn gets the key before it, for dd.
+-- Every key first clears the last message, and answers the list of
+-- files or the delete question if one is open. fn gets the key before
+-- it, for dd.
 local function on_key(name, fn)
   Plan.keys[name] = function(self)
     local c = self.cache
     local doomed, before = c.doomed, c.before
     c.doomed, c.before, c.message = nil, nil, nil
-    if not doomed then
+    if c.pick then
+      pick_key(self, name)
+    elseif not doomed then
       fn(self, before)
     elseif name == "y" then
       edit_here(self, doomed, { op = "delete" })
@@ -438,18 +572,21 @@ local function add_key(name, title, child)
     local p = self.state.plan
     if not p then return end
     local ref = cursor_ref(self)
-    local text = self:input{ title = ref and title or "add ›" }
-    if not text or text == "" then return end
-    edit_here(self, ref or { path = p.path, section = p.section },
-      { op = "add", text = text, child = ref ~= nil and child })
+    ask(self, {
+      title = ref and title or "add ›",
+      done = function(text)
+        edit_here(self, ref or { path = p.path, section = p.section },
+          { op = "add", text = text, child = ref ~= nil and child })
+      end,
+    })
   end)
 end
 
 local function edit_text(self, ref)
-  local text = self:input{ title = "edit ›", text = ref.task }
-  if text and text ~= "" and text ~= ref.task then
-    edit_here(self, ref, { op = "text", text = text })
-  end
+  ask(self, {
+    title = "edit ›", was = ref.task,
+    done = function(text) edit_here(self, ref, { op = "text", text = text }) end,
+  }, ref.task)
 end
 
 move_cursor("j", 1)
@@ -477,6 +614,7 @@ on_task("d", function(self, ref, before)
     edit_here(self, ref, { op = "delete" })
   end
 end)
+on_task("o", open_file)
 on_task("s", function(self, ref)
   local where = ref.path .. (ref.section and "#" .. ref.section or "")
   tell_agent(self, "Work on this task from the plan at " .. where .. ": " .. ref.task,
@@ -487,7 +625,7 @@ on_key("w", function(self)
   tell_agent(self, WRITE_PLAN, "Asked claude to write its plan. It appears here once written.")
 end)
 on_key("q", function(self) self:close() end)
--- These only answer the delete question.
+-- These only answer the delete question and the list of files.
 for _, name in ipairs({ "y", "n", "esc" }) do on_key(name, function() end) end
 
 -- Styles are made once, by what they combine.
@@ -595,6 +733,20 @@ local function draw_tasks(self, frame)
   end
 end
 
+local function draw_pick(pick, frame)
+  local n = #pick.files
+  frame:print(3, 1, dim(string.format("%d %s for @%s", n, n == 1 and "file" or "files", pick.name)))
+  local _, list = frame:cut_top(1)
+  if pick.sel >= pick.top + list.height then pick.top = pick.sel - list.height + 1 end
+  pick.top = math.min(pick.top, pick.sel)
+  for y = 1, math.min(list.height, n - pick.top + 1) do
+    local i = pick.top + y - 1
+    local path = rex.text.truncate_left(pick.files[i], math.max(frame.width - 2, 1))
+    if i == pick.sel then list:print(1, y, cursor("▸")) end
+    list:print(3, y, i == pick.sel and bold(path) or path)
+  end
+end
+
 local function draw_header(plan, frame)
   local filled = plan.total > 0 and math.floor(plan.done * BAR / plan.total) or 0
   local progress = string.format("%d/%d", plan.done, plan.total)
@@ -635,7 +787,12 @@ end
 local function draw_footer(self, frame)
   frame:print(1, 1, dim(string.rep("─", frame.width)))
   local line = frame:row(2)
-  if self.cache.doomed then
+  if self.cache.pick then
+    line:hints{
+      { key = "enter", label = "insert" }, { key = "j/k", label = "move" },
+      { key = "esc", label = "back to the text" },
+    }
+  elseif self.cache.doomed then
     line:print(1, 1, red('Delete "' .. rex.text.truncate(self.cache.doomed.task,
       math.max(frame.width - 34, 8)) .. '" and its ' .. self.cache.doomed_more .. "? y/n"))
   elseif self.cache.message then
@@ -645,13 +802,16 @@ local function draw_footer(self, frame)
   elseif not self.state.plan then
     line:hints{ { key = "w", label = "ask claude for its plan" }, { key = "q", label = "quit" } }
   else
-    line:hints{
+    local hints = {
       { key = "space", label = "done" }, { key = "~", label = "doing" },
       { key = "a", label = "add" }, { key = "A", label = "sub" },
       { key = "e", label = "edit" }, { key = "tab", label = "fold" }, { key = "dd", label = "del" },
       { key = "J/K", label = "move" }, { key = "s", label = "send" },
       { key = "q", label = "quit" },
     }
+    local task = self.state.plan.tasks[self.state.sel]
+    if task and task.file then table.insert(hints, 1, { key = "o", label = "open file" }) end
+    line:hints(hints)
   end
 end
 
@@ -671,6 +831,7 @@ function Plan:draw(screen)
   end
   local head, list = body:cut_top(2)
   draw_header(plan, head)
+  if self.cache.pick then return draw_pick(self.cache.pick, list) end
   if screen.height >= MIN_DETAIL_HEIGHT then
     local label, lines = detail(self, screen.width, math.floor(screen.height / 3) - 1)
     if label then
