@@ -20,7 +20,14 @@ func load(t *testing.T, src string) (*Set, error) {
 const saved = `{"version":1,"fetchedAt":5,"issues":[
 	{"id":"ABC-20","title":"Search\u001b[31m for\n notes","status":"In Progress","type":"started","url":"https://linear.app/a/issue/ABC-20/search"},
 	{"id":"ABC-2","title":"Blog","status":"Done","type":"completed","url":"https://linear.app/a/issue/ABC-2/blog"},
-	{"id":"ABC-3","title":"Bad link","type":"started","url":"https://evil.example/ABC-3"},
+	{"id":"OPS-7","title":"Jira","status":"Open","type":"unstarted","url":"https://acme.atlassian.net/browse/OPS-7?focus=1#c"},
+	{"id":"ABC-3","title":"Not secure","type":"started","url":"http://linear.app/a/issue/ABC-3"},
+	{"id":"ABC-4","title":"A file","type":"started","url":"file:///etc/passwd"},
+	{"id":"ABC-5","title":"A script","type":"started","url":"javascript:alert(1)"},
+	{"id":"ABC-6","title":"No host","type":"started","url":"https:///x"},
+	{"id":"ABC-7","title":"A space","type":"started","url":"https://a.b/x y"},
+	{"id":"ABC-8","title":"A control character","type":"started","url":"https://a.b/\u001b"},
+	{"id":"ABC-9","title":"A user","type":"started","url":"https://linear.app@evil.example/x"},
 	{"id":"--help","title":"Bad ID","type":"started","url":"https://linear.app/a/issue/x"}]}`
 
 func TestLoad(t *testing.T) {
@@ -31,6 +38,7 @@ func TestLoad(t *testing.T) {
 	want := []Issue{
 		{"ABC-20", "Search [31m for notes", "In Progress", "started", "https://linear.app/a/issue/ABC-20/search"},
 		{"ABC-2", "Blog", "Done", "completed", "https://linear.app/a/issue/ABC-2/blog"},
+		{"OPS-7", "Jira", "Open", "unstarted", "https://acme.atlassian.net/browse/OPS-7?focus=1#c"},
 	}
 	if !reflect.DeepEqual(s.All, want) {
 		t.Fatalf("got  %+v\nwant %+v", s.All, want)

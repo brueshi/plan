@@ -104,7 +104,7 @@ It comes in two forms with the same keys:
   files are listed as you type. The plan keeps the path as plain text, such
   as `internal/view/view.go:120`. The block draws it as a short link,
   `view.go:120`. Click it, or press `o`, to open it in your editor.
-- Tasks can name Linear issues. See [Linear issues](#linear-issues).
+- Tasks can name issues in Linear or another tracker. See [Issues](#issues).
 
 ### Editor
 
@@ -141,12 +141,15 @@ to share one:
 rex block new com.brueshi.plan.checklist '{"plan":"/path/to/design.md#rollout"}' --split right
 ```
 
-### Linear issues
+### Issues
 
-`plan` never signs in to Linear. It reads the issues that another program
+`plan` never signs in to a tracker. It reads the issues that another program
 saved to `linear-issues.json`, beside its
 [other files](#how-a-plan-is-found). That program can be a script or a Claude
 Code plugin. Without the file, nothing changes.
+
+The name comes from Linear, but any tracker works if its IDs look like
+`ABC-12`, as Jira's do. Links have to start with `https://`.
 
 With it, the `@` list also has your open issues, by ID or by title. The plan
 keeps the ID, such as `ABC-12`. The block draws the ID with its status, and a
@@ -167,9 +170,9 @@ click opens the issue.
 }
 ```
 
-`type` is Linear's name for the kind of status: `triage`, `backlog`,
-`unstarted`, `started`, `completed`, `canceled`, or `duplicate`. The list
-leaves out the last three. Put the issues in the order that the list should
+`type` is the kind of status, in Linear's words: `triage`, `backlog`,
+`unstarted`, `started`, `completed`, `canceled`, or `duplicate`. For another
+tracker, use the closest one. The list leaves out the last three. Put the issues in the order that the list should
 have, and replace the file in one step.
 
 The status of an issue is as old as the file.
@@ -253,7 +256,7 @@ These work only in the block:
 | Key | Action |
 | --- | --- |
 | `tab` | Fold or open the stage |
-| `o`, or a click on the link | Open the task's file in your editor, or its issue in Linear |
+| `o`, or a click on the link | Open the task's file in your editor, or its issue in the browser |
 | `@` in a prompt | List files and issues. Up and down choose, `enter` or `tab` inserts |
 
 ## Format

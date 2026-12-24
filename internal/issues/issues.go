@@ -1,5 +1,6 @@
-// Package issues reads the Linear issues that a plan can name. Another
-// program saves them to a file, so plan never signs in to Linear.
+// Package issues reads the issues that a plan can name, from Linear or
+// another tracker. Another program saves them to a file, so plan never
+// signs in to a tracker.
 package issues
 
 import (
@@ -7,13 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
 	"unicode"
 )
 
-// File is the name of the file in plan's state directory.
+// File is the name of the file in plan's state directory. It is named
+// for the first tracker, but takes issues from any.
 const File = "linear-issues.json"
 
 const version = 1
@@ -43,8 +46,7 @@ type Set struct {
 }
 
 var (
-	idRe  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*-[0-9]+$`)
-	urlRe = regexp.MustCompile(`^https://linear\.app/[A-Za-z0-9_\-/.%]+$`)
+	idRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*-[0-9]+$`)
 	// An ID in text. What is next to it decides if it is a whole word.
 	inTextRe = regexp.MustCompile(`[A-Z][A-Z0-9]*-[0-9]+`)
 )
@@ -72,7 +74,7 @@ func Load(path string) (*Set, error) {
 	s := &Set{byID: map[string]*Issue{}}
 	for _, i := range saved.Issues {
 		// The block opens the link and draws the rest in a terminal.
-		if !idRe.MatchString(i.ID) || !urlRe.MatchString(i.URL) {
+		if !idRe.MatchString(i.ID) || !isPage(i.URL) {
 			continue
 		}
 		i.Title, i.Status = clean(i.Title), clean(i.Status)
@@ -82,6 +84,15 @@ func Load(path string) (*Set, error) {
 		s.byID[s.All[n].ID] = &s.All[n]
 	}
 	return s, nil
+}
+
+// isPage reports whether link is a web page over HTTPS. The block hands it
+// to the system to open, so nothing else will do. url.Parse refuses
+// control characters.
+func isPage(link string) bool {
+	u, err := url.Parse(link)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil &&
+		!strings.ContainsFunc(link, unicode.IsSpace)
 }
 
 func clean(s string) string {

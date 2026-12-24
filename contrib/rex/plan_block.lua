@@ -345,7 +345,7 @@ Plan.methods = {
   current = {
     description = "The plan this block shows: path, progress, and every task"
       .. " with its state (todo, in_progress, done), depth, notes, and the first"
-      .. " file and Linear issue it names. selected is"
+      .. " file and issue it names. selected is"
       .. " the task under the person's cursor. found is false when there is"
       .. " no plan.",
     run = function(self)
