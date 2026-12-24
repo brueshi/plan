@@ -63,9 +63,17 @@ It comes in two forms with the same keys:
    go install github.com/brueshi/plan/cmd/plan@latest
    ```
 
-2. Add it to Rex. Copy [`plan.lua`](contrib/rex/plan.lua) and
-   [`plan_block.lua`](contrib/rex/plan_block.lua) next to your `init.lua`
-   (usually `~/.config/rex/`), then add this line to `init.lua`:
+2. Add it to Rex. Download the two Lua files from the
+   [latest release](https://github.com/brueshi/plan/releases/latest) into the
+   folder of your `init.lua`:
+
+   ```sh
+   cd ~/.config/rex
+   curl -fLO https://github.com/brueshi/plan/releases/latest/download/plan.lua
+   curl -fLO https://github.com/brueshi/plan/releases/latest/download/plan_block.lua
+   ```
+
+   Then add this line to `init.lua`:
 
    ```lua
    require("plan").setup{ key = "cmd+shift+l", block = true }
@@ -77,6 +85,9 @@ It comes in two forms with the same keys:
 
    For the pane, leave out `block = true`. Rex 1.0 ignores it and opens the
    pane.
+
+   To upgrade later, do both steps again, so that the binary and the Lua files
+   match. Then run `rex config reload`, and close and reopen the plan.
 
 3. Optional: ask your agent to keep plans in `plan`. Add this to your
    `CLAUDE.md` or `AGENTS.md`:
